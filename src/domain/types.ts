@@ -46,6 +46,7 @@ export interface GrowthUnlock {
 export interface GrowthStage {
   condition: EvolutionCondition;
   unlockCrown?: boolean;
+  crownType?: CrownType;
   unlocks: Record<number, GrowthUnlock>;
   localSwap?: boolean;
   globalSwap?: boolean;
@@ -62,6 +63,7 @@ export interface GrowthStage {
 export interface Growth {
   condition: EvolutionCondition;
   unlockCrown?: boolean;
+  crownType?: CrownType;
   unlocks: Record<number, GrowthUnlock>;
   localSwap?: boolean;
   globalSwap?: boolean;
@@ -98,6 +100,7 @@ export interface Summoning {
 export type GameMode = "local" | "ai" | "ai-ai";
 export type AIDifficulty = "easy" | "normal" | "hard";
 export type FormationMode = "balanced" | "free";
+export type CrownType = "domination" | "guardian" | "prosperity";
 export interface Pos {
   row: number;
   col: number;
@@ -185,6 +188,7 @@ export interface Definition {
   symbol: string;
   patterns: Pattern[];
   isCrown: boolean;
+  crownType?: CrownType;
   growth?: Growth;
   transformation?: Transformation;
   summoning?: Summoning;
@@ -245,6 +249,10 @@ export interface Piece {
   contractName?: string;
   demonTurns?: number;
   demonCompensation?: boolean;
+  crownPower?: number;
+  crownKind?: CrownType;
+  prosperityEntered?: boolean;
+  crownProtectedUntil?: number;
 }
 export interface Move {
   from: Pos;
@@ -269,6 +277,9 @@ export interface Move {
   capturePieceId?: string;
   transportInterceptions?: { enemyId: string; to: Pos }[];
   sourceRange?: Range;
+  crownAction?: "domination-relocate" | "domination-swap" | "guardian-rally" | "guardian-protect" | "prosperity-march" | "prosperity-grand-march";
+  crownId?: string;
+  crownTargetIds?: string[];
 }
 export interface Setup {
   rook: string | null;
@@ -277,6 +288,8 @@ export interface Setup {
   queen: string | null;
   mode?: FormationMode;
   formation?: (string | null)[];
+  /** 未指定は白Queen枠をミラー。nullは標準Queenを明示する。 */
+  opponentQueen?: string | null;
 }
 export interface Match {
   board: (Piece | null)[];

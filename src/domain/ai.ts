@@ -86,7 +86,8 @@ function conditionProgress(condition: EvolutionCondition, piece: Piece, position
 }
 
 const capturedPiece = (match: Match, move: Move) => {
-  if (move.swap) return null;
+  if (move.swap || move.crownAction) return null;
+  if (move.capturePieceId) return match.board.find((piece) => piece?.id === move.capturePieceId) ?? null;
   if (move.chain?.length) {
     let state = match;
     for (const step of move.chain) {
@@ -205,6 +206,7 @@ export function evaluateBreakdown(match: Match, defs: Definition[]): EvaluationB
     const value = pieceValue(piece, defs);
     result.material += sign * value;
     result.position += sign * (7 - (Math.abs(3.5 - row) + Math.abs(3.5 - col))) * 2;
+    if (isRoyal(piece, defs) && piece.crownPower) result.abilities += sign * piece.crownPower * 4;
     const attacked = attackedIds[piece.color].has(piece.id);
     const supported = [-1, 0, 1].some((dy) => [-1, 0, 1].some((dx) => {
       const target = { row: row + dy, col: col + dx };

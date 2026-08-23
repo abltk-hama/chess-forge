@@ -53,19 +53,26 @@ export function createMatch(
 ): Match {
   const board: (Piece | null)[] = Array(64).fill(null);
   const formation = formationFromSetup(setup);
+  const blackFormation = [...formation];
+  const queenDefinition = defs.find((definition) => definition.id === formation[3]);
+  const asymmetricQueen = !!(queenDefinition?.isCrown || queenDefinition?.growth && growthStages(queenDefinition.growth).some((stage) => stage.unlockCrown));
+  if (asymmetricQueen && Object.prototype.hasOwnProperty.call(setup, "opponentQueen")) blackFormation[3] = setup.opponentQueen ?? null;
   let id = 0;
   for (const color of ["black", "white"] as Color[]) {
+    const sideFormation = color === "black" ? blackFormation : formation;
     const r = color === "black" ? 0 : 7,
       pr = color === "black" ? 1 : 6;
     back.forEach((role, col) => {
-      const custom = formation[col],
-        pawnCustom = formation[8 + col];
+      const custom = sideFormation[col],
+        pawnCustom = sideFormation[8 + col];
       board[idx({ row: r, col })] = {
         id: `p${id++}`,
         color,
         role: custom ? "custom" : role,
         definitionId: custom || undefined,
         moved: false,
+        crownPower: custom && defs.find((definition) => definition.id === custom)?.isCrown ? 0 : undefined,
+        crownKind: custom && defs.find((definition) => definition.id === custom)?.isCrown ? defs.find((definition) => definition.id === custom)?.crownType : undefined,
         zeroTurns: custom && defs.find((definition) => definition.id === custom)?.zeroBody ? 3 : undefined,
       };
       board[idx({ row: pr, col })] = {
@@ -78,9 +85,7 @@ export function createMatch(
       };
     });
   }
-  const crowns = formation.filter(
-    (id) => defs.find((definition) => definition.id === id)?.isCrown,
-  ).length;
+  const crownCount = (side: (string | null)[]) => side.filter((id) => defs.find((definition) => definition.id === id)?.isCrown).length;
   // 零体は配置時点から3回の所有者手番終了を寿命として持つ。
   for (let i = 0; i < board.length; i++) {
     const piece = board[i];
@@ -93,7 +98,7 @@ export function createMatch(
     preset,
     enPassant: null,
     lost: { white: 0, black: 0 },
-    targets: { white: 1 + crowns, black: 1 + crowns },
+    targets: { white: 1 + crownCount(formation), black: 1 + crownCount(blackFormation) },
     history: [],
     winner: null,
     draw: false,
@@ -543,6 +548,14 @@ const activeFacility = (piece: Piece | null | undefined, definitions: Definition
   const stage = piece.growthStage ?? (piece.evolved ? 1 : 0);
   return source.growth && stage > 0 ? evolvedDefinition(source, stage).facility : source.facility;
 };
+const activeCrownType = (piece: Piece | null | undefined, definitions: Definition[]) => {
+  if (piece?.crownKind) return piece.crownKind;
+  const definition = definitionForPiece(piece, definitions);
+  if (!piece || !definition) return undefined;
+  if (definition.isCrown) return definition.crownType;
+  const stage = piece.growthStage ?? (piece.evolved ? 1 : 0);
+  return definition.growth && stage > 0 ? growthStages(definition.growth)[stage - 1]?.crownType : undefined;
+};
 export const threatened = (s: Match, target: Pos, by: Color, d: Definition[]): boolean =>
   s.board.some((piece, i) => {
     if (piece?.color !== by) return false;
@@ -666,6 +679,22 @@ function raw(s: Match, m: Move): Match {
   if (m.chain?.length) return m.chain.reduce((state, step) => raw(state, step), s);
   const b = [...s.board],
     p = b[idx(m.from)]!;
+  if (m.crownAction && m.crownTargetIds?.length) {
+    const targetIndex = b.findIndex((piece) => piece?.id === m.crownTargetIds![0]);
+    if (targetIndex < 0) return s;
+    if (m.crownAction === "domination-swap") {
+      const target = b[targetIndex]!;
+      b[targetIndex] = { ...p, moved: true };
+      b[idx(m.from)] = { ...target, moved: true };
+    } else if (m.crownAction === "guardian-protect") {
+      b[targetIndex] = { ...b[targetIndex]!, crownProtectedUntil: (s.ply ?? 0) + 1 };
+    } else {
+      const target = b[targetIndex]!;
+      b[targetIndex] = null;
+      b[idx(m.to)] = { ...target, moved: true };
+    }
+    return { ...s, board: b };
+  }
   if (m.transit) return { ...s, board: b };
   if (m.swap) {
     const target = b[idx(m.to)]!;
@@ -717,7 +746,8 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
     ? s.transportExposure.options.filter((option) => option.enemyId === p.id).map((option): Move => ({ from, to: option.to, facilityAction: "intercept", capturePieceId: s.transportExposure!.passengerId }))
     : []);
   const first = [...pseudo(s, from, d), ...interceptionMoves].filter((move) => {
-    const target = at(s, move.passCaptureAt ?? move.to);
+    const target = move.capturePieceId ? s.board.find((piece) => piece?.id === move.capturePieceId) ?? null : at(s, move.passCaptureAt ?? move.to);
+    if (target?.color !== p.color && target?.crownProtectedUntil !== undefined && (s.ply ?? 0) <= target.crownProtectedUntil) return false;
     const longDirection = move.sourceRange === 3 || move.sourceRange === "slide" || ["rook", "bishop", "queen"].includes(p.role);
     if (target && longDirection && fortressProtects(s, move.passCaptureAt ?? move.to, target.color, d)) return false;
     const definition = definitionForPiece(target, d);
@@ -790,6 +820,63 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
   }
   const safeFacilityMoves = s.preset !== "classic" ? facilityMoves : facilityMoves.filter((move) => {
     const after = raw(move.next ? raw(s, move) : s, move.next ?? move);
+    const royal = king(after, p.color);
+    return !!royal && !threatened(after, royal, other(p.color), d);
+  });
+  const crownMoves: Move[] = [];
+  const crownType = activeCrownType(p, d), crownPower = p.crownPower ?? 0;
+  if (crownType && !(p.sealedUntil && (s.ply ?? 0) <= p.sealedUntil)) {
+    const allies = s.board.flatMap((piece, index) => {
+      if (!piece || piece.color !== p.color || piece.id === p.id || activeFacility(piece, d)) return [];
+      return [{ piece, pos: { row: Math.floor(index / 8), col: index % 8 } }];
+    });
+    const distance = (pos: Pos) => Math.max(Math.abs(pos.row - from.row), Math.abs(pos.col - from.col));
+    const addRelocations = (action: Move["crownAction"], sourceRadius: number, destinationRadius: number, allowRoyal: boolean) => {
+      for (const ally of allies) {
+        if (distance(ally.pos) > sourceRadius || (!allowRoyal && isRoyal(ally.piece, d))) continue;
+        for (let dy = -destinationRadius; dy <= destinationRadius; dy++) for (let dx = -destinationRadius; dx <= destinationRadius; dx++) {
+          const to = { row: from.row + dy, col: from.col + dx };
+          if ((dx || dy) && inside(to) && !at(s, to)) crownMoves.push({ from, to, crownAction: action, crownId: p.id, crownTargetIds: [ally.piece.id] });
+        }
+      }
+    };
+    if (crownType === "domination") {
+      if (crownPower >= 2) addRelocations("domination-relocate", 1, 3, false);
+      if (crownPower >= 5) for (const ally of allies) if (distance(ally.pos) <= 3)
+        crownMoves.push({ from, to: ally.pos, crownAction: "domination-swap", crownId: p.id, crownTargetIds: [ally.piece.id] });
+    }
+    if (crownType === "guardian") {
+      if (crownPower >= 2) addRelocations("guardian-rally", 3, 1, false);
+      if (crownPower >= 5) for (const ally of allies) if (distance(ally.pos) <= 2 && !isRoyal(ally.piece, d))
+        crownMoves.push({ from, to: ally.pos, crownAction: "guardian-protect", crownId: p.id, crownTargetIds: [ally.piece.id] });
+    }
+    if (crownType === "prosperity") {
+      const eligible = allies.filter((ally) => !isRoyal(ally.piece, d) && distance(ally.pos) <= 3).flatMap((ally) => {
+        const direction = ally.piece.color === "white" ? -1 : 1;
+        const to = { row: ally.pos.row + direction, col: ally.pos.col };
+        return inside(to) && !at(s, to) ? [{ ...ally, to }] : [];
+      });
+      if (crownPower >= 2) for (const ally of eligible.filter((item) => distance(item.pos) <= 2))
+        crownMoves.push({ from, to: ally.to, crownAction: "prosperity-march", crownId: p.id, crownTargetIds: [ally.piece.id] });
+      if (crownPower >= 5) {
+        const combinations = <T,>(items: T[], size: number): T[][] => {
+          const result: T[][] = [];
+          const visit = (start: number, chosen: T[]) => {
+            if (chosen.length === size) { result.push(chosen); return; }
+            for (let index = start; index < items.length; index++) visit(index + 1, [...chosen, items[index]]);
+          };
+          visit(0, []);
+          return result;
+        };
+        for (let size = 1; size <= Math.min(3, eligible.length); size++) for (const group of combinations(eligible, size)) {
+          const chain = group.map((ally) => ({ from: ally.pos, to: ally.to }));
+          crownMoves.push({ from, to: chain[0].from, chain, crownAction: "prosperity-grand-march", crownId: p.id, crownTargetIds: group.map((ally) => ally.piece.id) });
+        }
+      }
+    }
+  }
+  const safeCrownMoves = s.preset !== "classic" ? crownMoves : crownMoves.filter((move) => {
+    const after = raw(s, move);
     const royal = king(after, p.color);
     return !!royal && !threatened(after, royal, other(p.color), d);
   });
@@ -906,7 +993,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
     }
     return combined;
   }
-  if (p.role !== "custom") return [...base, ...safeFacilityMoves];
+  if (p.role !== "custom") return [...base, ...safeFacilityMoves, ...safeCrownMoves];
   const definition = definitionForPiece(p, d);
   if (!definition) return base;
   const growthStage = p.growthStage ?? (p.evolved ? 1 : 0);
@@ -914,7 +1001,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
     ? evolvedDefinition(definition, growthStage)
     : p.evolved && definition.transformation ? transformedDefinition(definition) : definition;
   if (p.rebirthEnhanced) activeDefinition = rebirthEnhancedDefinition(definition, activeDefinition);
-  const combined: Move[] = [...base, ...safeFacilityMoves];
+  const combined: Move[] = [...base, ...safeFacilityMoves, ...safeCrownMoves];
   const pieceSealed = !!p.sealedUntil && (s.ply ?? 0) <= p.sealedUntil;
   if (p.evolved && !pieceSealed) {
     const evolution = definition.growth
@@ -1095,6 +1182,8 @@ function applyGrowth(match: Match, definitions: Definition[], statsSnapshot: Ret
         growthStage: stage as 1 | 2,
         evolvedMoved: false,
         globalSwapUsed: false,
+        crownPower: stages[stage - 1]?.unlockCrown ? (piece.crownPower ?? 0) : piece.crownPower,
+        crownKind: stages[stage - 1]?.unlockCrown ? stages[stage - 1]?.crownType : piece.crownKind,
         zeroTurns: stages[stage - 1]?.overcomeZero ? undefined : piece.zeroTurns === undefined ? undefined : piece.zeroTurns + (stages[stage - 1]?.zeroRecovery ?? 0),
       };
       evolved[piece.color] += stage - before;
@@ -1233,6 +1322,12 @@ function applyGrowth(match: Match, definitions: Definition[], statsSnapshot: Ret
   }
   return result;
 }
+const awardProsperityPlacement = (board: (Piece | null)[], owner: Color) => {
+  for (let index = 0; index < board.length; index++) {
+    const piece = board[index];
+    if (piece?.color === owner && piece.crownKind === "prosperity") board[index] = { ...piece, crownPower: (piece.crownPower ?? 0) + 3 };
+  }
+};
 export function placeContract(s: Match, to: Pos): Match {
   const pending = s.pendingContract;
   if (!pending || !pending.candidates.some((pos) => eq(pos, to)) || at(s, to)) return s;
@@ -1240,6 +1335,7 @@ export function placeContract(s: Match, to: Pos): Match {
   if (pending.kind === "hound") {
     const huntId = pending.huntId!;
     board[idx(to)] = { id: `hound-${Date.now()}`, color: pending.owner, role: "hound", moved: false, dogOwnerId: pending.contractorId, dogTraining: pending.training as "hunting" | "coordination" | "scouting", dogHuntId: huntId, contractName: "猟犬" };
+    awardProsperityPlacement(board, pending.owner);
     const recipient = other(pending.owner);
     const candidates = Array.from({ length: 64 }, (_, i) => ({ row: Math.floor(i / 8), col: i % 8 })).filter((pos) => !at({ ...s, board }, pos) && (recipient === "white" ? pos.row >= 5 : pos.row <= 2));
     return { ...s, board, pendingContract: candidates.length ? { kind: "boar", owner: recipient, contractorId: pending.contractorId, huntId, origin: pending.origin, candidates } : undefined };
@@ -1247,24 +1343,28 @@ export function placeContract(s: Match, to: Pos): Match {
   if (pending.kind === "boar") {
     const boarId = `boar-${Date.now()}`;
     board[idx(to)] = { id: boarId, color: pending.owner, role: "boar", moved: false, dogHuntId: pending.huntId, contractName: "猪" };
+    awardProsperityPlacement(board, pending.owner);
     const candidates = Array.from({ length: 64 }, (_, i) => ({ row: Math.floor(i / 8), col: i % 8 })).filter((pos) => !at({ ...s, board }, pos) && (pending.owner === "white" ? pos.row >= 5 : pos.row <= 2));
     return { ...s, board, pendingContract: candidates.length ? { kind: "piglet", owner: pending.owner, contractorId: pending.contractorId, huntId: pending.huntId, origin: pending.origin, candidates } : undefined };
   }
   if (pending.kind === "piglet") {
     const boar = board.find((piece) => piece?.role === "boar" && piece.dogHuntId === pending.huntId);
     board[idx(to)] = { id: `piglet-${Date.now()}`, color: pending.owner, role: "piglet", moved: false, dogHuntId: pending.huntId, boarId: boar?.id, contractName: "うり坊" };
+    awardProsperityPlacement(board, pending.owner);
     return { ...s, board, pendingContract: undefined };
   }
   if (pending.kind === "raptor") {
     const name = ["鷲", "鷹", "隼"][Math.floor(Math.random() * 3)];
     const id = `raptor-${Date.now()}`;
     board[idx(to)] = { id, color: pending.owner, role: "raptor", moved: false, eagleOwnerId: pending.contractorId, eagleTraining: pending.training as "coordination" | "hunting" | "support" | undefined, contractName: name };
+    awardProsperityPlacement(board, pending.owner);
     const ownerIndex = board.findIndex((piece) => piece?.id === pending.contractorId);
     if (ownerIndex >= 0) board[ownerIndex] = { ...board[ownerIndex]!, raptorId: id };
     return { ...s, board, pendingContract: { kind: "crow", owner: other(pending.owner), contractorId: pending.contractorId, origin: pending.origin, candidates: (pending.nextCandidates ?? []).filter((pos) => !at({ ...s, board }, pos)), followupDemon: pending.followupDemon } };
   }
   if (pending.kind === "crow") {
     board[idx(to)] = { id: `crow-${Date.now()}`, color: pending.owner, role: "crow", moved: false, contractName: "鴉" };
+    awardProsperityPlacement(board, pending.owner);
     if (pending.followupDemon && pending.contractorId) {
       const ownerIndex = board.findIndex((piece) => piece?.id === pending.contractorId);
       if (ownerIndex >= 0) {
@@ -1274,7 +1374,10 @@ export function placeContract(s: Match, to: Pos): Match {
         if (candidates.length) return { ...s, board, pendingContract: { kind: "demon-own", owner: board[ownerIndex]!.color, contractorId: pending.contractorId, origin, candidates } };
       }
     }
-  } else board[idx(to)] = { id: `demon-${Date.now()}`, color: pending.owner, role: "demon", moved: false, contractName: "魔神", demonTurns: pending.kind === "demon-own" ? 4 : undefined, demonCompensation: pending.kind === "demon-own" };
+  } else {
+    board[idx(to)] = { id: `demon-${Date.now()}`, color: pending.owner, role: "demon", moved: false, contractName: "魔神", demonTurns: pending.kind === "demon-own" ? 4 : undefined, demonCompensation: pending.kind === "demon-own" };
+    awardProsperityPlacement(board, pending.owner);
+  }
   return { ...s, board, pendingContract: undefined };
 }
 
@@ -1283,6 +1386,7 @@ export function placeSummon(s: Match, to: Pos): Match {
   if (!pending || !pending.candidates.some((pos) => eq(pos, to)) || at(s, to)) return s;
   const board = [...s.board];
   board[idx(to)] = { id: `summon-${Date.now()}-${pending.remaining}`, color: pending.owner, role: "custom", definitionId: pending.definitionId, moved: false, summoned: true };
+  awardProsperityPlacement(board, pending.owner);
   const candidates = pending.candidates.filter((pos) => !eq(pos, to) && !at({ ...s, board }, pos));
   const pendingSummon = pending.remaining > 1 && candidates.length ? { ...pending, remaining: pending.remaining - 1, candidates } : undefined;
   let pendingRebirth = s.pendingRebirth;
@@ -1306,12 +1410,14 @@ export function placeRebirth(s: Match, to: Pos): Match {
 }
 export function play(s: Match, m: Move, d: Definition[]) {
   const steps = m.chain?.length ? m.chain : [m, ...(m.next ? [m.next] : [])];
-  const p = at(s, steps[0].from)!;
+  const p = at(s, m.crownAction ? m.from : steps[0].from)!;
   let before = s;
   let transportState: Match | undefined;
   const captures: Piece[] = [];
   for (const [stepIndex, step] of steps.entries()) {
-    const captured = step.capturePieceId
+    const captured = m.crownAction
+      ? null
+      : step.capturePieceId
       ? before.board.find((piece) => piece?.id === step.capturePieceId) ?? null
       : step.passCaptureAt ? at(before, step.passCaptureAt) : (step.swap || step.transit || step.stationary ? null : at(before, step.to));
     if (captured) captures.push(captured);
@@ -1665,6 +1771,55 @@ export function play(s: Match, m: Move, d: Definition[]) {
       nextDogWatches.push({ huntId: hound.dogHuntId, houndId: hound.id, ownerId: hound.dogOwnerId, targetId: target.id, row: pos.row, col: pos.col });
     }
   });
+  // 王冠資源。王冠能力による移動そのものは資源獲得条件に含めない。
+  const crownCost: Partial<Record<NonNullable<Move["crownAction"]>, number>> = {
+    "domination-relocate": 2, "domination-swap": 5,
+    "guardian-rally": 2, "guardian-protect": 5,
+    "prosperity-march": 2, "prosperity-grand-march": 5,
+  };
+  const finalMoverIndex = n.board.findIndex((piece) => piece?.id === p.id);
+  const finalMoverPos = finalMoverIndex < 0 ? null : { row: Math.floor(finalMoverIndex / 8), col: finalMoverIndex % 8 };
+  const startedInCheck = s.board.some((piece, index) => piece?.color === p.color && isRoyal(piece, d) && threatened(s, { row: Math.floor(index / 8), col: index % 8 }, enemy, d));
+  const endedInCheck = n.board.some((piece, index) => piece?.color === p.color && isRoyal(piece, d) && threatened(n, { row: Math.floor(index / 8), col: index % 8 }, enemy, d));
+  const moverWasAttacked = !m.crownAction && threatened(s, m.from, enemy, d);
+  const moverIsSafe = finalMoverPos ? !threatened(n, finalMoverPos, enemy, d) : false;
+  const evolutionGain = Math.max(0, (n.stats?.[p.color].evolutions ?? 0) - (s.stats?.[p.color].evolutions ?? 0));
+  let prosperityEntry = false;
+  if (!m.crownAction && finalMoverIndex >= 0) {
+    const moved = n.board[finalMoverIndex]!;
+    const inEnemyHalf = moved.color === "white" ? finalMoverPos!.row <= 3 : finalMoverPos!.row >= 4;
+    if (inEnemyHalf && !moved.prosperityEntered) {
+      n.board[finalMoverIndex] = { ...moved, prosperityEntered: true };
+      prosperityEntry = true;
+    }
+  }
+  n.board = n.board.map((piece, index) => {
+    if (!piece || piece.color !== p.color) return piece;
+    const type = activeCrownType(piece, d);
+    if (!type) return piece;
+    let delta = 0;
+    if (m.crownAction && piece.id === m.crownId) delta -= crownCost[m.crownAction] ?? 0;
+    else if (!m.crownAction && type === "domination") {
+      if (capturedCount) delta += 3;
+      if (finalMoverPos && (p.color === "white" ? finalMoverPos.row < m.from.row : finalMoverPos.row > m.from.row)) delta += 1;
+    } else if (!m.crownAction && type === "guardian") {
+      if (startedInCheck && !endedInCheck) delta += 5;
+      else if (moverWasAttacked && moverIsSafe) delta += 2;
+      const crownPos = { row: Math.floor(index / 8), col: index % 8 };
+      if (n.board.some((ally, allyIndex) => ally?.color === piece.color && ally.id !== piece.id && Math.max(Math.abs(Math.floor(allyIndex / 8) - crownPos.row), Math.abs(allyIndex % 8 - crownPos.col)) <= 1)) delta += 1;
+      delta = Math.min(5, delta);
+    } else if (!m.crownAction && type === "prosperity") delta += evolutionGain * 4 + (prosperityEntry ? 2 : 0);
+    return { ...piece, crownPower: Math.max(0, (piece.crownPower ?? 0) + delta) };
+  });
+  const victoryCrown = n.board.find((piece) => {
+    if (!piece || piece.color !== p.color || (piece.crownPower ?? 0) < 30 || piece.sealedUntil && (n.ply ?? 0) <= piece.sealedUntil) return false;
+    const type = activeCrownType(piece, d);
+    if (type === "guardian") return startedInCheck && !endedInCheck;
+    if (type === "prosperity") return n.board.filter((ally, allyIndex) => ally?.color === p.color && !isRoyal(ally, d) && (p.color === "white" ? Math.floor(allyIndex / 8) <= 3 : Math.floor(allyIndex / 8) >= 4)).length >= 3;
+    if (type === "domination") return n.board.some((enemyPiece, enemyIndex) => enemyPiece?.color === enemy && isRoyal(enemyPiece, d) && threatened(n, { row: Math.floor(enemyIndex / 8), col: enemyIndex % 8 }, p.color, d));
+    return false;
+  });
+  if (victoryCrown) n = { ...n, winner: p.color, message: `${activeCrownType(victoryCrown, d) === "domination" ? "制圧" : activeCrownType(victoryCrown, d) === "guardian" ? "守護" : "繁栄"}の王冠による追加勝利です。` };
   if (
     s.preset === "classic" && royalCaptures.some((cap) => cap.role === "custom")
   )

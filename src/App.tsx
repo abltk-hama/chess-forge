@@ -56,6 +56,7 @@ import {
   type EvolutionCondition,
   type AIDifficulty,
   type Color,
+  type CrownType,
   type GameMode,
   type FormationMode,
   type GrowthUnlock,
@@ -93,6 +94,15 @@ import {
 } from "./infrastructure/autoImport";
 type Page = "home" | "editor" | "setup" | "game" | "simulation";
 type PlacementMode = "formation" | "editor";
+const crownDescriptions: Record<CrownType, { name: string; resource: string; earn: string; low: string; high: string; victory: string }> = {
+  domination: { name: "制圧の王冠", resource: "支持力", earn: "味方が捕獲すると+3、前方向へ移動すると+1（両方なら+4）", low: "-2 配置換え：隣接する味方1体を王冠から3マス以内へ配置", high: "-5 位置交換：3マス以内の味方と王冠を交換", victory: "30以上で敵Royalへチェックすると勝利" },
+  guardian: { name: "守護の王冠", resource: "結束力", earn: "チェック解除+5、攻撃圏から味方を救出+2、隣接味方ありで+1（1手番最大5）", low: "-2 招集：3マス以内の味方1体を王冠の隣へ配置", high: "-5 庇護：2マス以内の味方1体を次の相手手番中、捕獲不可にする", victory: "30以上で受けたチェックを解除すると勝利" },
+  prosperity: { name: "繁栄の王冠", resource: "繁栄力", earn: "味方の成長・変身+4、召喚・契約配置+3、初回敵陣侵入+2", low: "-2 進軍：2マス以内の味方1体を前方へ1マス移動", high: "-5 大進軍：3マス以内の味方1～3体を前方へ1マス移動", victory: "30以上かつ非Royalの味方3体が敵陣半分にいると勝利" },
+};
+function CrownGuide({ type, power, sealed = false }: { type: CrownType; power?: number; sealed?: boolean }) {
+  const guide = crownDescriptions[type];
+  return <div className="crown-guide"><strong>{guide.name}{power === undefined ? "（料金25に含む）" : `・${guide.resource} ${power} / 勝利条件30`}</strong><p>上げ方：{guide.earn}</p><p className={power !== undefined && power >= 2 && !sealed ? "available" : ""}>{guide.low}{power !== undefined ? power >= 2 && !sealed ? "（使用可能）" : "（使用不可）" : ""}</p><p className={power !== undefined && power >= 5 && !sealed ? "available" : ""}>{guide.high}{power !== undefined ? power >= 5 && !sealed ? "（使用可能）" : "（使用不可）" : ""}</p><p>特殊勝利：{guide.victory}</p>{sealed && <p>封印中：王冠能力・特殊勝利停止中</p>}</div>;
+}
 const blank = (): Definition => ({
   id: crypto.randomUUID(),
   name: "",
@@ -1124,6 +1134,7 @@ function Editor({
                 setD({
                   ...d,
                   isCrown: x.target.checked,
+                  crownType: x.target.checked ? (d.crownType ?? "domination") : undefined,
                   growth: x.target.checked && d.growth
                     ? {
                         ...d.growth,
@@ -1136,6 +1147,8 @@ function Editor({
             />
             王冠 (+25)
           </label>
+          {d.isCrown && <label>王冠の種類<select aria-label="王冠の種類" value={d.crownType ?? "domination"} onChange={(event) => setD({ ...d, crownType: event.target.value as Definition["crownType"] })}><option value="domination">制圧の王冠</option><option value="guardian">守護の王冠</option><option value="prosperity">繁栄の王冠</option></select></label>}
+          {d.isCrown && d.crownType && <CrownGuide type={d.crownType} />}
           <fieldset className="pattern-card">
             <legend>特殊能力</legend>
             <p>成長・変身限定の能力は、進化方式を設定した駒だけで有効になります。</p>
@@ -1272,7 +1285,7 @@ function Editor({
                   ) : (
                     <button type="button" onClick={() => {
                       const first = stageList[0];
-                      setD({ ...d, growth: { ...d.growth!, stages: undefined, condition: first.condition, unlockCrown: first.unlockCrown, unlocks: first.unlocks, localSwap: first.localSwap, globalSwap: first.globalSwap } });
+                      setD({ ...d, growth: { ...d.growth!, stages: undefined, condition: first.condition, unlockCrown: first.unlockCrown, crownType: first.crownType, unlocks: first.unlocks, localSwap: first.localSwap, globalSwap: first.globalSwap } });
                       setGrowthStageIndex(0);
                     }}>段階2を削除</button>
                   )}
@@ -1328,11 +1341,13 @@ function Editor({
                     disabled={d.isCrown}
                     checked={!!activeGrowthStage.unlockCrown}
                     onChange={(event) =>
-                      writeGrowthStage(growthStageIndex, { ...activeGrowthStage, unlockCrown: event.target.checked })
+                      writeGrowthStage(growthStageIndex, { ...activeGrowthStage, unlockCrown: event.target.checked, crownType: event.target.checked ? (activeGrowthStage.crownType ?? "domination") : undefined })
                     }
                   />
                   成長後にCrown化
                 </label>
+                {activeGrowthStage.unlockCrown && <label>成長後の王冠種類<select aria-label={`成長段階${growthStageIndex + 1}の王冠種類`} value={activeGrowthStage.crownType ?? "domination"} onChange={(event) => writeGrowthStage(growthStageIndex, { ...activeGrowthStage, crownType: event.target.value as NonNullable<typeof activeGrowthStage.crownType> })}><option value="domination">制圧の王冠</option><option value="guardian">守護の王冠</option><option value="prosperity">繁栄の王冠</option></select></label>}
+                {activeGrowthStage.unlockCrown && activeGrowthStage.crownType && <CrownGuide type={activeGrowthStage.crownType} />}
                 <label><input type="checkbox" checked={!!activeGrowthStage.localSwap} onChange={(event) => writeGrowthStage(growthStageIndex, { ...activeGrowthStage, localSwap: event.target.checked })} />成長後に近接交換 (+3)</label>
                 <label><input type="checkbox" checked={!!activeGrowthStage.globalSwap} onChange={(event) => writeGrowthStage(growthStageIndex, { ...activeGrowthStage, globalSwap: event.target.checked })} />成長後に全域交換・1回 (+5)</label>
                 {d.zeroBody && <label>零体の寿命回復<select value={activeGrowthStage.zeroRecovery ?? 0} onChange={(event) => writeGrowthStage(growthStageIndex, { ...activeGrowthStage, zeroRecovery: Number(event.target.value) as 0 | 1 | 2, overcomeZero: false })}><option value="0">なし</option><option value="1">+1手番 (+3)</option><option value="2">+2手番 (+6)</option></select></label>}
@@ -2035,12 +2050,17 @@ function SetupView({
     ),
     [draftTurn, setDraftTurn] = useState<Color>("white");
   const formation = formationFromSetup(setup);
+  const opponentFormation = [...formation];
+  if (Object.prototype.hasOwnProperty.call(setup, "opponentQueen")) opponentFormation[3] = setup.opponentQueen ?? null;
   const layoutMode = formationMode(setup);
   const crowns = countCrowns(formation, defs);
+  const opponentCrowns = countCrowns(opponentFormation, defs);
+  const queenDefinition = defs.find((definition) => definition.id === formation[3]);
+  const asymmetricQueenEnabled = !!(queenDefinition?.isCrown || queenDefinition?.growth && growthStages(queenDefinition.growth).some((stage) => stage.unlockCrown));
   const draftIssues = boardDraftErrors(draft, defs, preset);
   const issues =
     placementMode === "formation"
-      ? formationErrors(formation, layoutMode, defs)
+      ? [...formationErrors(formation, layoutMode, defs), ...(asymmetricQueenEnabled ? formationErrors(opponentFormation, layoutMode, defs).map((issue) => `黒：${issue}`) : [])]
       : draftIssues;
   const warnings =
     placementMode === "editor"
@@ -2062,7 +2082,7 @@ function SetupView({
   );
   const tooManyCrownsForAll =
     placementMode === "formation"
-      ? crowns >= 2
+      ? crowns >= 2 || opponentCrowns >= 2
       : editorCrownCounts.some((count) => count >= 2);
   const files = "abcdefgh";
   const standardSymbols = ["RO", "KN", "BI", "QU", "KI", "BI", "KN", "RO"];
@@ -2070,8 +2090,6 @@ function SetupView({
   const selectedDefinition = defs.find(
     (definition) => definition.id === selectedId,
   );
-  const changeFormation = (next: (string | null)[]) =>
-    setSetup({ ...setup, mode: layoutMode, formation: next });
   const canPlace = (definition: Definition) => {
     if (layoutMode === "free") return true;
     const next = [...formation];
@@ -2214,7 +2232,9 @@ function SetupView({
                   onChange={(event) => {
                     const next = [...formation];
                     next[selectedSlot] = event.target.value || null;
-                    changeFormation(next);
+                    const chosen = defs.find((definition) => definition.id === next[3]);
+                    const crownQueen = !!(chosen?.isCrown || chosen?.growth && growthStages(chosen.growth).some((stage) => stage.unlockCrown));
+                    setSetup({ ...setup, mode: layoutMode, formation: next, opponentQueen: crownQueen ? setup.opponentQueen : undefined });
                   }}
                 >
                   <option value="">標準駒</option>
@@ -2242,6 +2262,7 @@ function SetupView({
                 </p>
               )}
               <p>Crown：{crowns}体／陣営</p>
+              {asymmetricQueenEnabled && selectedSlot === 3 && <label>黒Queen枠<select aria-label="黒Queen枠" value={Object.prototype.hasOwnProperty.call(setup, "opponentQueen") ? setup.opponentQueen ?? "__standard__" : "__mirror__"} onChange={(event) => setSetup({ ...setup, opponentQueen: event.target.value === "__mirror__" ? undefined : event.target.value === "__standard__" ? null : event.target.value })}><option value="__mirror__">白Queen枠をミラー</option><option value="__standard__">標準Queen</option>{defs.map((definition) => <option value={definition.id} key={definition.id}>{definition.symbol} {definition.name} ({definitionCost(definition)})</option>)}</select><small>白Queen枠とは別の駒・王冠を設定できます。</small></label>}
             </div>
           </div>
         ) : (
@@ -2559,6 +2580,7 @@ function Game({
     import("./domain/types").Move[] | null
   >(null);
   const [passChoice, setPassChoice] = useState<import("./domain/types").Move[] | null>(null);
+  const [crownChoice, setCrownChoice] = useState<import("./domain/types").Move[] | null>(null);
   const [chainChoices, setChainChoices] = useState<import("./domain/types").Move[] | null>(null);
   const [chainDepth, setChainDepth] = useState(0);
   const [thinking, setThinking] = useState(false);
@@ -2636,7 +2658,7 @@ function Game({
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   }, [pending]);
-  const locked = !!passChoice || thinking || mode === "ai-ai" || (mode === "ai" && match.turn === "black" && match.pendingSummon?.owner !== "white" && match.pendingContract?.owner !== "white");
+  const locked = !!passChoice || !!crownChoice || thinking || mode === "ai-ai" || (mode === "ai" && match.turn === "black" && match.pendingSummon?.owner !== "white" && match.pendingContract?.owner !== "white");
   const moves = selected ? legal(match, selected, defs) : [];
   const targets = new Set(
     match.pendingContract
@@ -2650,13 +2672,14 @@ function Game({
           .filter((m) => m.next)
           .map((m) => `${m.next!.to.row},${m.next!.to.col}`)
       : chainChoices
-      ? chainChoices.filter((m) => (m.chain?.length ?? 0) > chainDepth).map((m) => `${m.chain![chainDepth].to.row},${m.chain![chainDepth].to.col}`)
+      ? chainChoices.filter((m) => (m.chain?.length ?? 0) > chainDepth).map((m) => { const step = m.chain![chainDepth]; const target = m.crownAction === "prosperity-grand-march" ? step.from : step.to; return `${target.row},${target.col}`; })
       : moves.map((m) => `${m.to.row},${m.to.col}`),
   );
   const localSwapTargets = new Set(moves.filter((move) => move.swap === "local").map((move) => `${move.to.row},${move.to.col}`));
   const globalSwapTargets = new Set(moves.filter((move) => move.swap === "global").map((move) => `${move.to.row},${move.to.col}`));
   const flightAnchors = new Set(moves.filter((move) => move.transit).map((move) => `${move.to.row},${move.to.col}`));
   const interceptTargets = new Set(moves.filter((move) => move.facilityAction === "intercept").map((move) => `${move.to.row},${move.to.col}`));
+  const crownActionTargets = new Set(moves.filter((move) => move.crownAction).map((move) => `${move.to.row},${move.to.col}`));
   const interceptors = new Set(match.transportExposure?.options.map((option) => option.enemyId) ?? []);
   const inspectedMarks = new Map(
     (inspected ? inspectRange(match, inspected, defs) : []).map((mark) => [
@@ -2699,7 +2722,7 @@ function Game({
       return;
     }
     if (chainChoices) {
-      const next = chainChoices.filter((move) => move.chain?.[chainDepth]?.to.row === p.row && move.chain?.[chainDepth]?.to.col === p.col);
+      const next = chainChoices.filter((move) => { const step = move.chain?.[chainDepth]; const target = move.crownAction === "prosperity-grand-march" ? step?.from : step?.to; return target?.row === p.row && target.col === p.col; });
       if (next.length) { setChainChoices(next); setChainDepth(chainDepth + 1); return; }
       return;
     }
@@ -2730,6 +2753,11 @@ function Game({
         (m) => m.to.row === p.row && m.to.col === p.col,
       );
       if (candidates.length) {
+        const crownActions = candidates.filter((move) => move.crownAction && move.crownAction !== "prosperity-grand-march");
+        if (new Set(crownActions.map((move) => move.crownTargetIds?.[0])).size > 1) {
+          setCrownChoice(crownActions);
+          return;
+        }
         // 通常手と同じ着地点でも、専用表示されたマスのクリックは迎撃として処理する。
         const interception = candidates.find((move) => move.facilityAction === "intercept");
         if (interception) {
@@ -2777,6 +2805,7 @@ function Game({
           {match.pendingSummon && <p>派生駒の配置先を選んでください（残り{match.pendingSummon.remaining}体）。</p>}
           {match.pendingRebirth && match.pendingRebirth.owner === match.turn && <p>再生する駒の配置先を選んでください。</p>}
           {passChoice && <div className="pass-choice"><span>通過した敵駒を捕獲しますか？</span> <button onClick={() => { setMatch(play(match, passChoice.find((move) => move.passCaptureAt)!, defs)); setPassChoice(null); setSelected(null); setInspected(null); }}>捕獲する</button> <button onClick={() => { setMatch(play(match, passChoice.find((move) => !move.passCaptureAt)!, defs)); setPassChoice(null); setSelected(null); setInspected(null); }}>移動のみ</button> <button onClick={() => setPassChoice(null)}>キャンセル</button></div>}
+          {crownChoice && <div className="pass-choice"><span>王冠能力の対象を選んでください。</span>{crownChoice.map((move) => { const target = match.board.find((piece) => piece?.id === move.crownTargetIds?.[0]); return <button key={move.crownTargetIds?.[0]} onClick={() => { setMatch(play(match, move, defs)); setCrownChoice(null); setSelected(null); setInspected(null); }}>{target ? pieceText(target, defs) : "対象"}</button>; })}<button onClick={() => setCrownChoice(null)}>キャンセル</button></div>}
         </div>
         <div className="range-controls">
           {mode === "ai-ai" && <>
@@ -2840,7 +2869,7 @@ function Game({
               return (
                 <button
                   aria-label={`${p.row},${p.col}`}
-                  className={`${(p.row + p.col) % 2 ? "dark" : "light"} ${isInspectedPiece ? "selected" : ""} ${targets.has(key) ? "move" : ""} ${interceptTargets.has(key) ? "intercept-target" : ""} ${localSwapTargets.has(key) ? "local-swap" : ""} ${globalSwapTargets.has(key) ? "global-swap" : ""} ${flightAnchors.has(key) ? "flight-anchor" : ""} ${rangeClass} ${mark?.second ? "range-second" : ""} ${threatenedSquares.has(key) ? "threat" : ""} ${isOutsideInspection ? "inspection-muted" : ""}`}
+                  className={`${(p.row + p.col) % 2 ? "dark" : "light"} ${isInspectedPiece ? "selected" : ""} ${targets.has(key) ? "move" : ""} ${crownActionTargets.has(key) ? "crown-action-target" : ""} ${interceptTargets.has(key) ? "intercept-target" : ""} ${localSwapTargets.has(key) ? "local-swap" : ""} ${globalSwapTargets.has(key) ? "global-swap" : ""} ${flightAnchors.has(key) ? "flight-anchor" : ""} ${rangeClass} ${mark?.second ? "range-second" : ""} ${threatenedSquares.has(key) ? "threat" : ""} ${isOutsideInspection ? "inspection-muted" : ""}`}
                   onClick={() => click(p)}
                   aria-disabled={locked}
                   key={i}
@@ -2907,6 +2936,9 @@ function Game({
             }
             if (sealed) statuses.push("封印中：特殊能力停止（この陣営の手番終了まで）");
             if (definition?.facility) statuses.push(`施設：${definition.facility.kind === "fortress" ? "城塞" : definition.facility.kind === "watchtower" ? "見張り台" : "馬車"}（通常移動不可）`);
+            const crownType = inspectedPiece.crownKind ?? (definition?.isCrown ? definition.crownType : definition?.growth && growthStages(definition.growth)[(inspectedPiece.growthStage ?? 0) - 1]?.crownType);
+            if (crownType) statuses.push(`${crownType === "domination" ? "制圧の王冠・支持力" : crownType === "guardian" ? "守護の王冠・結束力" : "繁栄の王冠・繁栄力"}：${inspectedPiece.crownPower ?? 0}`);
+            if (inspectedPiece.crownProtectedUntil !== undefined && (match.ply ?? 0) <= inspectedPiece.crownProtectedUntil) statuses.push("庇護中：この手番は捕獲されません");
             const facilityWatches = (match.facilityWatches ?? []).filter((item) => item.towerId === inspectedPiece.id);
             const facilityTargets = (match.facilityTargets ?? []).filter((item) => item.towerId === inspectedPiece.id);
             if (facilityWatches.length) statuses.push(`見張り台の監視中：${facilityWatches.length}体`);
@@ -2931,6 +2963,13 @@ function Game({
             return statuses.length ? (
               <div className="piece-status"><strong>駒の状態</strong>{statuses.map((status) => <p key={status}>{status}</p>)}</div>
             ) : null;
+          })()}
+          {inspectedPiece?.role === "custom" && (() => {
+            const definition = defs.find((item) => item.id === inspectedPiece.definitionId);
+            const stage = inspectedPiece.growthStage ?? (inspectedPiece.evolved ? 1 : 0);
+            const crownType = inspectedPiece.crownKind ?? (definition?.isCrown ? definition.crownType : definition?.growth && stage > 0 ? growthStages(definition.growth)[stage - 1]?.crownType : undefined);
+            const sealed = !!inspectedPiece.sealedUntil && (match.ply ?? 0) <= inspectedPiece.sealedUntil;
+            return crownType ? <CrownGuide type={crownType} power={inspectedPiece.crownPower ?? 0} sealed={sealed} /> : null;
           })()}
           {inspectedPiece?.role === "custom" &&
             (() => {
@@ -3265,6 +3304,7 @@ export default function App() {
               knight: setup.knight === id ? null : setup.knight,
               bishop: setup.bishop === id ? null : setup.bishop,
               queen: setup.queen === id ? null : setup.queen,
+              opponentQueen: setup.opponentQueen === id ? undefined : setup.opponentQueen,
               mode: setup.mode,
               formation: setup.formation?.map((value) =>
                 value === id ? null : value,

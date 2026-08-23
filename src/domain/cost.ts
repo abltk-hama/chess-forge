@@ -93,6 +93,12 @@ export function migrateDefinition(d: Definition): Definition {
   const legacyTracking = !!d.tracking;
   return {
     ...d,
+    crownType: d.isCrown ? (d.crownType ?? "domination") : undefined,
+    growth: d.growth ? {
+      ...d.growth,
+      crownType: d.growth.unlockCrown ? (d.growth.crownType ?? "domination") : undefined,
+      stages: d.growth.stages?.map((stage) => ({ ...stage, crownType: stage.unlockCrown ? (stage.crownType ?? "domination") : undefined })),
+    } : undefined,
     tracking: undefined,
     patterns: d.patterns.map((pattern) => {
       const migrated = pattern.phase === 2 && (pattern.secondTrigger ?? "normal") === "normal"
@@ -195,6 +201,7 @@ export function growthStages(growth: Growth): GrowthStage[] {
     : [{
         condition: growth.condition,
         unlockCrown: growth.unlockCrown,
+        crownType: growth.crownType,
         unlocks: growth.unlocks,
         localSwap: growth.localSwap,
         globalSwap: growth.globalSwap,
@@ -587,6 +594,8 @@ export function errors(d: Definition, all: Definition[] = [], evolvedContext = f
   if (n.zeroBody && (n.isCrown || n.rebirth || n.deathbind)) e.push("零体はCrown・再生・道連れと併用できません。");
   if (n.deathbind && (n.isCrown || n.rebirth)) e.push("道連れはCrown・再生と併用できません。");
   if (n.dark && n.isCrown) e.push("暗躍はCrown駒に設定できません。");
+  if (n.isCrown && !n.crownType) e.push("Crownの種類を選択してください。");
+  if (!n.isCrown && n.crownType) e.push("王冠種類はCrown駒にだけ設定できます。");
   if ((n.eagleHunt || n.demonContract || n.dogHunt) && !n.growth && !n.transformation) e.push("契約能力には成長または変身が必要です。");
   if (n.eagleHunt && n.growth && !growthStages(n.growth).some((stage) => stage.eagleHunt)) e.push("鷹狩を発動する成長段階を指定してください。");
   if (n.demonContract && n.growth && !growthStages(n.growth).some((stage) => stage.demonContract)) e.push("魔神との契約を発動する成長段階を指定してください。");
@@ -678,6 +687,8 @@ export function errors(d: Definition, all: Definition[] = [], evolvedContext = f
       const [first, second] = stages;
       if ((first.unlockCrown && !second.unlockCrown) || (first.localSwap && !second.localSwap) || (first.globalSwap && !second.globalSwap))
         e.push("段階2の能力は段階1から累積させてください。");
+      if (first.unlockCrown && first.crownType !== second.crownType)
+        e.push("段階2の王冠種類は段階1から変更できません。");
       for (const [key, unlock] of Object.entries(first.unlocks)) {
         const next = second.unlocks[Number(key)] ?? {};
         const rank = (range: Range | undefined) => range === "slide" ? 4 : range ?? 0;
@@ -688,6 +699,8 @@ export function errors(d: Definition, all: Definition[] = [], evolvedContext = f
     if (!stages.some((stage) => stage.unlockCrown || Object.keys(stage.unlocks).length || stage.localSwap || stage.globalSwap || stage.watchRadius === 2) && !n.patterns.some((pattern) => pattern.evolutionOnly))
       e.push("成長後に解放する能力が必要です。");
     if (stages.some((stage) => stage.watchRadius === 2) && n.facility?.kind !== "watchtower") e.push("捕捉範囲の成長解放は見張り台専用です。");
+    if (stages.some((stage) => stage.unlockCrown && !stage.crownType)) e.push("Crown化する成長段階に王冠種類を指定してください。");
+    if (stages.some((stage) => !stage.unlockCrown && stage.crownType)) e.push("王冠種類はCrown化する成長段階にだけ設定できます。");
     for (const [stageIndex, stage] of stages.entries()) for (const [key, unlock] of Object.entries(stage.unlocks)) {
       const pattern = n.patterns[Number(key)];
       if (!pattern) {

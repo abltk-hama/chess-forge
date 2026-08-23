@@ -44,7 +44,7 @@ export function parse(raw: string): SaveData {
     data.setup.bishop,
     data.setup.queen,
   ];
-  const formationIds = data.setup.formation ?? [];
+  const formationIds = [...(data.setup.formation ?? []), data.setup.opponentQueen];
   if (
     [...legacyIds, ...formationIds].some(
       (id) => id !== null && id !== undefined && !ids.has(id),

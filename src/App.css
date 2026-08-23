@@ -345,6 +345,9 @@ main > section {
 .board .intercept-target {
   box-shadow: inset 0 0 0 5px #f0782f;
 }
+.board .crown-action-target {
+  box-shadow: inset 0 0 0 5px #9b62d0;
+}
 .board .intercept-target:after {
   content: "迎";
   position: absolute;
@@ -364,6 +367,15 @@ main > section {
   text-decoration: underline solid #ff7a2f 3px;
   text-underline-offset: 0.18em;
 }
+.crown-guide {
+  margin: 0.7rem 0;
+  padding: 0.7rem;
+  border: 1px solid #9b62d0;
+  border-radius: 0.45rem;
+  background: #261d32;
+}
+.crown-guide p { margin: 0.35rem 0 0; }
+.crown-guide .available { color: #9ee493; font-weight: 700; }
 .board .range-move {
   box-shadow: inset 0 0 0 5px #3f8fd2;
 }

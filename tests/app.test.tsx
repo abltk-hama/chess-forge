@@ -19,6 +19,19 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
+  it("requires and selects a Crown type within the bundled Crown cost", () => {
+    render(<App />);
+    fireEvent.click(screen.getAllByRole("button", { name: "駒を作る" })[0]);
+    fireEvent.click(screen.getByRole("checkbox", { name: /王冠/ }));
+    const type = screen.getByLabelText("王冠の種類");
+    expect(type).toHaveValue("domination");
+    fireEvent.change(type, { target: { value: "guardian" } });
+    expect(type).toHaveValue("guardian");
+    expect(screen.getByRole("heading", { name: /コスト 25\/30/ })).toBeInTheDocument();
+    expect(screen.getByText(/チェック解除\+5/)).toBeInTheDocument();
+    expect(screen.getByText(/-5 庇護/)).toBeInTheDocument();
+  });
+
   it("edits a saved piece without creating another definition", () => {
     render(<App />);
     fireEvent.click(screen.getAllByRole("button", { name: "駒を作る" })[0]);
