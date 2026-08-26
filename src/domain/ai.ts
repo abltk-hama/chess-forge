@@ -86,7 +86,7 @@ function conditionProgress(condition: EvolutionCondition, piece: Piece, position
 }
 
 const capturedPiece = (match: Match, move: Move) => {
-  if (move.swap || move.crownAction) return null;
+  if (move.swap || move.crownAction || move.commandAction) return null;
   if (move.capturePieceId) return match.board.find((piece) => piece?.id === move.capturePieceId) ?? null;
   if (move.chain?.length) {
     let state = match;

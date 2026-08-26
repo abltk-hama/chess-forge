@@ -47,6 +47,7 @@ export interface GrowthStage {
   condition: EvolutionCondition;
   unlockCrown?: boolean;
   crownType?: CrownType;
+  command?: Command;
   unlocks: Record<number, GrowthUnlock>;
   localSwap?: boolean;
   globalSwap?: boolean;
@@ -64,6 +65,7 @@ export interface Growth {
   condition: EvolutionCondition;
   unlockCrown?: boolean;
   crownType?: CrownType;
+  command?: Command;
   unlocks: Record<number, GrowthUnlock>;
   localSwap?: boolean;
   globalSwap?: boolean;
@@ -80,6 +82,7 @@ export interface Transformation {
   eagleHunt?: boolean;
   demonContract?: boolean;
   dogHunt?: boolean;
+  command?: Command;
 }
 export interface Summoning {
   condition: EvolutionCondition;
@@ -101,6 +104,11 @@ export type GameMode = "local" | "ai" | "ai-ai";
 export type AIDifficulty = "easy" | "normal" | "hard";
 export type FormationMode = "balanced" | "free";
 export type CrownType = "domination" | "guardian" | "prosperity";
+export type Command =
+  | { kind: "burn"; delay: 1 | 2; range: 2 | 3 }
+  | { kind: "plan"; delay: 1 | 2; range: 1 | 2; area: "small" | "large" }
+  | { kind: "exile"; delay: 1 | 2; minDistance: 2 | 3 }
+  | { kind: "disrupt"; delay: 1 | 2; range: 2 | 3 };
 export interface Pos {
   row: number;
   col: number;
@@ -189,6 +197,7 @@ export interface Definition {
   patterns: Pattern[];
   isCrown: boolean;
   crownType?: CrownType;
+  command?: Command;
   growth?: Growth;
   transformation?: Transformation;
   summoning?: Summoning;
@@ -253,6 +262,9 @@ export interface Piece {
   crownKind?: CrownType;
   prosperityEntered?: boolean;
   crownProtectedUntil?: number;
+  burnedUntil?: number;
+  exiledUntil?: number;
+  disruptedUntil?: number;
 }
 export interface Move {
   from: Pos;
@@ -280,6 +292,8 @@ export interface Move {
   crownAction?: "domination-relocate" | "domination-swap" | "guardian-rally" | "guardian-protect" | "prosperity-march" | "prosperity-grand-march";
   crownId?: string;
   crownTargetIds?: string[];
+  commandAction?: Command["kind"];
+  commandTargetId?: string;
 }
 export interface Setup {
   rook: string | null;
@@ -316,6 +330,9 @@ export interface Match {
   facilityWatches?: { towerId: string; targetId: string; directions: "orthogonal" | "diagonal" }[];
   facilityTargets?: { towerId: string; targetId: string; remaining: 1 }[];
   transportExposure?: { passengerId: string; owner: Color; options: { enemyId: string; to: Pos }[] };
+  commandOrders?: { id: string; commanderId: string; owner: Color; command: Command; targetId?: string; target?: Pos; remaining: 1 | 2 }[];
+  pendingCommandPlans?: { orderId: string; owner: Color; targetId: string; candidates: Pos[] }[];
+  lastMoveDirectionDistance?: number;
   /** 犬猟専用の近接追跡。shared は索敵結果が契約者へ共有済みであることを表す。 */
   dogTracks?: { huntId: string; houndId: string; ownerId: string; targetId: string; shared: boolean; remaining?: 1 }[];
   /** 連携型の監視開始位置。相手手番で対象が動いた時だけ追跡対象へ昇格する。 */

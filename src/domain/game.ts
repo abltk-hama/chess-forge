@@ -138,6 +138,7 @@ function rays(
           out.push({ from, to, passCaptureAt: captureAt });
         }
       } else {
+        if (t.exiledUntil !== undefined && (s.ply ?? 0) <= t.exiledUntil) break;
         if (options.isBarrier?.(t)) {
           if (t.color !== color && usage !== "move") out.push({ from, to, stationary: usage === "stationary" });
           break;
@@ -193,6 +194,7 @@ function cannonRays(
       const to = { row: from.row + v.dy * n, col: from.col + v.dx * n };
       if (!inside(to)) break;
       const target = at(s, to);
+      if (target?.exiledUntil !== undefined && (s.ply ?? 0) <= target.exiledUntil) break;
       if (target && isBarrier?.(target)) break;
       if (!screen) {
         if (!target) {
@@ -318,6 +320,7 @@ export function pseudo(
 ) {
   const p = at(s, from);
   if (!p) return [];
+  if (isDisabled(p, s)) return [];
   if (p.role !== "custom") {
     const base = standard(s, from, p, defs);
     if (p.role === "hound" && p.dogTraining === "coordination") {
@@ -409,7 +412,7 @@ export function pseudo(
           for (let step = 1; step < distance; step++) {
             const crossed = at(s, { row: from.row + vector.dy * step, col: from.col + vector.dx * step });
             const facility = definitionForPiece(crossed, defs)?.facility;
-            if (facility && facility.kind !== "wagon" && !(crossed?.sealedUntil && (s.ply ?? 0) <= crossed.sealedUntil)) { structureBlocked = true; break; }
+            if (crossed?.exiledUntil !== undefined && (s.ply ?? 0) <= crossed.exiledUntil || facility && facility.kind !== "wagon" && !(crossed?.sealedUntil && (s.ply ?? 0) <= crossed.sealedUntil)) { structureBlocked = true; break; }
           }
           if (structureBlocked) continue;
           const target = at(s, to);
@@ -537,17 +540,30 @@ export const isRoyal = (piece: Piece, definitions: Definition[]) => {
 const fortressProtects = (s: Match, target: Pos, color: Color, definitions: Definition[]) =>
   s.board.some((piece, index) => {
     if (!piece || piece.color !== color || piece.sealedUntil && (s.ply ?? 0) <= piece.sealedUntil) return false;
+    if (piece.exiledUntil !== undefined && (s.ply ?? 0) <= piece.exiledUntil || piece.disruptedUntil !== undefined && (s.ply ?? 0) <= piece.disruptedUntil) return false;
     if (definitionForPiece(piece, definitions)?.facility?.kind !== "fortress") return false;
     const pos = { row: Math.floor(index / 8), col: index % 8 };
     const dr = Math.abs(pos.row - target.row), dc = Math.abs(pos.col - target.col);
     return (dr === 0 && dc >= 1 && dc <= 2) || (dc === 0 && dr >= 1 && dr <= 2);
   });
-const activeFacility = (piece: Piece | null | undefined, definitions: Definition[]) => {
+const activeFacility = (piece: Piece | null | undefined, definitions: Definition[], match?: Match) => {
+  if (piece && match && ((piece.exiledUntil !== undefined && (match.ply ?? 0) <= piece.exiledUntil) || (piece.disruptedUntil !== undefined && (match.ply ?? 0) <= piece.disruptedUntil))) return undefined;
   const source = definitionForPiece(piece, definitions);
   if (!source?.facility || !piece) return source?.facility;
   const stage = piece.growthStage ?? (piece.evolved ? 1 : 0);
   return source.growth && stage > 0 ? evolvedDefinition(source, stage).facility : source.facility;
 };
+const activeCommand = (piece: Piece | null | undefined, definitions: Definition[]) => {
+  const source = definitionForPiece(piece, definitions);
+  if (!piece || !source || piece.summoned) return undefined;
+  const stage = piece.growthStage ?? (piece.evolved ? 1 : 0);
+  if (source.growth && stage > 0) return growthStages(source.growth)[stage - 1]?.command ?? source.command;
+  if (piece.evolved && source.transformation) return source.transformation.command ?? source.command;
+  return source.command;
+};
+const isDisabled = (piece: Piece, match: Match) =>
+  (piece.burnedUntil !== undefined && (match.ply ?? 0) <= piece.burnedUntil) ||
+  (piece.exiledUntil !== undefined && (match.ply ?? 0) <= piece.exiledUntil);
 const activeCrownType = (piece: Piece | null | undefined, definitions: Definition[]) => {
   if (piece?.crownKind) return piece.crownKind;
   const definition = definitionForPiece(piece, definitions);
@@ -609,7 +625,7 @@ function transportInterceptions(s: Match, route: Pos[], passengerId: string, def
   const passenger = s.board.find((piece) => piece?.id === passengerId);
   if (!passenger) return options;
   s.board.forEach((enemy, index) => {
-    if (!enemy || enemy.color === passenger.color || enemy.role === "knight" || activeFacility(enemy, definitions)) return;
+    if (!enemy || enemy.color === passenger.color || enemy.role === "knight" || activeFacility(enemy, definitions, s)) return;
     const from = { row: Math.floor(index / 8), col: index % 8 };
     let scoped = definitions;
     if (enemy.role === "custom") {
@@ -679,6 +695,7 @@ function raw(s: Match, m: Move): Match {
   if (m.chain?.length) return m.chain.reduce((state, step) => raw(state, step), s);
   const b = [...s.board],
     p = b[idx(m.from)]!;
+  if (m.commandAction) return { ...s, board: b };
   if (m.crownAction && m.crownTargetIds?.length) {
     const targetIndex = b.findIndex((piece) => piece?.id === m.crownTargetIds![0]);
     if (targetIndex < 0) return s;
@@ -742,11 +759,13 @@ function moveCaptures(s: Match, move: Move) {
 export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
   const p = at(s, from);
   if (!p || p.color !== s.turn || s.winner || s.draw) return [];
+  if (isDisabled(p, s)) return [];
   const interceptionMoves = (s.transportExposure?.owner === other(p.color)
     ? s.transportExposure.options.filter((option) => option.enemyId === p.id).map((option): Move => ({ from, to: option.to, facilityAction: "intercept", capturePieceId: s.transportExposure!.passengerId }))
     : []);
   const first = [...pseudo(s, from, d), ...interceptionMoves].filter((move) => {
     const target = move.capturePieceId ? s.board.find((piece) => piece?.id === move.capturePieceId) ?? null : at(s, move.passCaptureAt ?? move.to);
+    if (target?.exiledUntil !== undefined && (s.ply ?? 0) <= target.exiledUntil) return false;
     if (target?.color !== p.color && target?.crownProtectedUntil !== undefined && (s.ply ?? 0) <= target.crownProtectedUntil) return false;
     const longDirection = move.sourceRange === 3 || move.sourceRange === "slide" || ["rook", "bishop", "queen"].includes(p.role);
     if (target && longDirection && fortressProtects(s, move.passCaptureAt ?? move.to, target.color, d)) return false;
@@ -790,7 +809,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
       if (towerIndex < 0 || targetIndex < 0) continue;
       const tower = s.board[towerIndex]!, towerPos = { row: Math.floor(towerIndex / 8), col: towerIndex % 8 };
       if (tower.color !== p.color || tower.sealedUntil && (s.ply ?? 0) <= tower.sealedUntil || Math.max(Math.abs(towerPos.row - from.row), Math.abs(towerPos.col - from.col)) > 1) continue;
-      const facility = activeFacility(tower, d);
+      const facility = activeFacility(tower, d, s);
       if (facility?.kind !== "watchtower") continue;
       const targetPos = { row: Math.floor(targetIndex / 8), col: targetIndex % 8 };
       const radius = facility.radius ?? 1;
@@ -800,7 +819,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
       }
     }
     s.board.forEach((wagon, wagonIndex) => {
-      if (!wagon || wagon.color !== p.color || wagon.sealedUntil && (s.ply ?? 0) <= wagon.sealedUntil || activeFacility(wagon, d)?.kind !== "wagon") return;
+      if (!wagon || wagon.color !== p.color || wagon.sealedUntil && (s.ply ?? 0) <= wagon.sealedUntil || activeFacility(wagon, d, s)?.kind !== "wagon") return;
       const wagonPos = { row: Math.floor(wagonIndex / 8), col: wagonIndex % 8 };
       if (Math.max(Math.abs(wagonPos.row - from.row), Math.abs(wagonPos.col - from.col)) > 2) return;
       for (const vector of orth) for (let distance = 1; distance <= 3; distance++) {
@@ -827,7 +846,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
   const crownType = activeCrownType(p, d), crownPower = p.crownPower ?? 0;
   if (crownType && !(p.sealedUntil && (s.ply ?? 0) <= p.sealedUntil)) {
     const allies = s.board.flatMap((piece, index) => {
-      if (!piece || piece.color !== p.color || piece.id === p.id || activeFacility(piece, d)) return [];
+      if (!piece || piece.color !== p.color || piece.id === p.id || activeFacility(piece, d, s)) return [];
       return [{ piece, pos: { row: Math.floor(index / 8), col: index % 8 } }];
     });
     const distance = (pos: Pos) => Math.max(Math.abs(pos.row - from.row), Math.abs(pos.col - from.col));
@@ -879,6 +898,40 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
     const after = raw(s, move);
     const royal = king(after, p.color);
     return !!royal && !threatened(after, royal, other(p.color), d);
+  });
+  const commandMoves: Move[] = [];
+  const command = activeCommand(p, d);
+  const commandBlocked = !!s.commandOrders?.some((order) => order.commanderId === p.id) || !!p.sealedUntil && (s.ply ?? 0) <= p.sealedUntil || !!definitionForPiece(p, d)?.facility;
+  if (command && !commandBlocked) {
+    if (command.kind === "burn") {
+      for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
+        const to = { row, col }, distance = Math.max(Math.abs(row - from.row), Math.abs(col - from.col));
+        if (distance >= 1 && distance <= command.range) commandMoves.push({ from, to, commandAction: "burn" });
+      }
+    } else if (command.kind === "plan") {
+      for (let index = 0; index < s.board.length; index++) {
+        const target = s.board[index];
+        if (!target || target.color !== p.color || target.id === p.id || isRoyal(target, d) || definitionForPiece(target, d)?.facility || s.pendingCommandPlans?.some((plan) => plan.targetId === target.id) || s.commandOrders?.some((order) => order.command.kind === "plan" && order.targetId === target.id)) continue;
+        const to = { row: Math.floor(index / 8), col: index % 8 };
+        if (Math.max(Math.abs(to.row - from.row), Math.abs(to.col - from.col)) <= command.range) commandMoves.push({ from, to, commandAction: "plan", commandTargetId: target.id });
+      }
+    } else if (command.kind === "exile") {
+      const targetIndex = s.board.findIndex((piece) => piece?.id === s.lastMovedPieceId);
+      const target = targetIndex < 0 ? null : s.board[targetIndex];
+      if (target && target.color !== p.color && !isRoyal(target, d) && !definitionForPiece(target, d)?.facility && (s.lastMoveDirectionDistance ?? 0) >= command.minDistance)
+        commandMoves.push({ from, to: { row: Math.floor(targetIndex / 8), col: targetIndex % 8 }, commandAction: "exile", commandTargetId: target.id });
+    } else {
+      for (let index = 0; index < s.board.length; index++) {
+        const target = s.board[index];
+        if (!target || target.color === p.color || !definitionForPiece(target, d)?.facility) continue;
+        const to = { row: Math.floor(index / 8), col: index % 8 };
+        if (Math.max(Math.abs(to.row - from.row), Math.abs(to.col - from.col)) <= command.range) commandMoves.push({ from, to, commandAction: "disrupt", commandTargetId: target.id });
+      }
+    }
+  }
+  const safeCommandMoves = s.preset !== "classic" ? commandMoves : commandMoves.filter(() => {
+    const royal = king(s, p.color);
+    return !!royal && !threatened(s, royal, other(p.color), d);
   });
   if (p.role === "hound") {
     const ownerIndex = s.board.findIndex((piece) => piece?.id === p.dogOwnerId);
@@ -993,7 +1046,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
     }
     return combined;
   }
-  if (p.role !== "custom") return [...base, ...safeFacilityMoves, ...safeCrownMoves];
+  if (p.role !== "custom") return [...base, ...safeFacilityMoves, ...safeCrownMoves, ...safeCommandMoves];
   const definition = definitionForPiece(p, d);
   if (!definition) return base;
   const growthStage = p.growthStage ?? (p.evolved ? 1 : 0);
@@ -1001,7 +1054,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
     ? evolvedDefinition(definition, growthStage)
     : p.evolved && definition.transformation ? transformedDefinition(definition) : definition;
   if (p.rebirthEnhanced) activeDefinition = rebirthEnhancedDefinition(definition, activeDefinition);
-  const combined: Move[] = [...base, ...safeFacilityMoves, ...safeCrownMoves];
+  const combined: Move[] = [...base, ...safeFacilityMoves, ...safeCrownMoves, ...safeCommandMoves];
   const pieceSealed = !!p.sealedUntil && (s.ply ?? 0) <= p.sealedUntil;
   if (p.evolved && !pieceSealed) {
     const evolution = definition.growth
@@ -1089,7 +1142,7 @@ export function legal(s: Match, from: Pos, d: Definition[]): Move[] {
           for (let step = 1; step < distance; step++) {
             const crossed = at(s, { row: from.row + oriented.dy * step, col: from.col + oriented.dx * step });
             const facility = definitionForPiece(crossed, d)?.facility;
-            if (facility && facility.kind !== "wagon" && !(crossed?.sealedUntil && (s.ply ?? 0) <= crossed.sealedUntil)) { structureBlocked = true; break; }
+            if (crossed?.exiledUntil !== undefined && (s.ply ?? 0) <= crossed.exiledUntil || facility && facility.kind !== "wagon" && !(crossed?.sealedUntil && (s.ply ?? 0) <= crossed.sealedUntil)) { structureBlocked = true; break; }
           }
           if (!structureBlocked) anchors.push({ row: from.row + oriented.dy * distance, col: from.col + oriented.dx * distance });
         }
@@ -1408,6 +1461,72 @@ export function placeRebirth(s: Match, to: Pos): Match {
   board[idx(to)] = { ...piece, moved: true, rebirthUsed: true, rebirthPending: false };
   return { ...s, board, pendingRebirth: undefined, message: `${pending.owner === "white" ? "白" : "黒"}の駒が再生しました。` };
 }
+function resolveCommandTurn(s: Match, definitions: Definition[]): Match {
+  const orders = s.commandOrders ?? [];
+  const kept: NonNullable<Match["commandOrders"]> = [];
+  const plans = [...(s.pendingCommandPlans ?? [])];
+  let board = [...s.board];
+  const disruptedTowerIds = new Set<string>();
+  for (const order of orders) {
+    if (order.owner !== s.turn) { kept.push(order); continue; }
+    const remaining = order.remaining - 1;
+    if (remaining > 0) { kept.push({ ...order, remaining: remaining as 1 }); continue; }
+    if (order.command.kind === "burn" && order.target) {
+      const affected = [order.target, ...orth.map((vector) => ({ row: order.target!.row + vector.dy, col: order.target!.col + vector.dx }))];
+      board = board.map((piece, index) => {
+        if (!piece || piece.color === order.owner || isRoyal(piece, definitions) || definitionForPiece(piece, definitions)?.facility) return piece;
+        const pos = { row: Math.floor(index / 8), col: index % 8 };
+        return affected.some((target) => eq(target, pos)) ? { ...piece, burnedUntil: (s.ply ?? 0) + 1 } : piece;
+      });
+    } else if (order.command.kind === "exile" && order.targetId) {
+      const index = board.findIndex((piece) => piece?.id === order.targetId);
+      const target = index < 0 ? null : board[index];
+      if (target && !isRoyal(target, definitions) && !definitionForPiece(target, definitions)?.facility)
+        board[index] = { ...target, exiledUntil: Math.max(target.exiledUntil ?? 0, (s.ply ?? 0) + 1) };
+    } else if (order.command.kind === "disrupt" && order.targetId) {
+      const index = board.findIndex((piece) => piece?.id === order.targetId);
+      const target = index < 0 ? null : board[index];
+      if (target && definitionForPiece(target, definitions)?.facility) {
+        board[index] = { ...target, disruptedUntil: Math.max(target.disruptedUntil ?? 0, (s.ply ?? 0) + 1) };
+        disruptedTowerIds.add(target.id);
+      }
+    } else if (order.command.kind === "plan" && order.targetId) {
+      const index = board.findIndex((piece) => piece?.id === order.targetId);
+      const target = index < 0 ? null : board[index];
+      if (!target || isRoyal(target, definitions) || definitionForPiece(target, definitions)?.facility || target.exiledUntil !== undefined && (s.ply ?? 0) <= target.exiledUntil) continue;
+      const origin = { row: Math.floor(index / 8), col: index % 8 };
+      const offsets = order.command.area === "small"
+        ? orth
+        : [...orth, ...orth.map((vector) => ({ dx: vector.dx * 2, dy: vector.dy * 2 })), ...directions.filter((vector) => vector.dx && vector.dy)];
+      const candidates = offsets.map((vector) => ({ row: origin.row + vector.dy, col: origin.col + vector.dx })).filter((to) => {
+        if (!inside(to) || at({ ...s, board }, to)) return false;
+        if (s.preset !== "classic") return true;
+        const nextBoard = [...board]; nextBoard[index] = null; nextBoard[idx(to)] = target;
+        const royal = king({ ...s, board: nextBoard }, target.color);
+        return !!royal && !threatened({ ...s, board: nextBoard }, royal, other(target.color), definitions);
+      });
+      if (candidates.length) plans.push({ orderId: order.id, owner: order.owner, targetId: target.id, candidates });
+    }
+  }
+  return {
+    ...s,
+    board,
+    commandOrders: kept,
+    pendingCommandPlans: plans.length ? plans : undefined,
+    facilityWatches: disruptedTowerIds.size ? (s.facilityWatches ?? []).filter((watch) => !disruptedTowerIds.has(watch.towerId)) : s.facilityWatches,
+    facilityTargets: disruptedTowerIds.size ? (s.facilityTargets ?? []).filter((target) => !disruptedTowerIds.has(target.towerId)) : s.facilityTargets,
+  };
+}
+export function placeCommandPlan(s: Match, to: Pos): Match {
+  const pending = s.pendingCommandPlans?.[0];
+  if (!pending || pending.owner !== s.turn || !pending.candidates.some((candidate) => eq(candidate, to))) return s;
+  const targetIndex = s.board.findIndex((piece) => piece?.id === pending.targetId);
+  if (targetIndex < 0 || at(s, to)) return { ...s, pendingCommandPlans: s.pendingCommandPlans!.slice(1) };
+  const board = [...s.board], target = board[targetIndex]!;
+  board[targetIndex] = null; board[idx(to)] = { ...target, moved: true };
+  const remaining = s.pendingCommandPlans!.slice(1);
+  return { ...s, board, pendingCommandPlans: remaining.length ? remaining : undefined, message: "計画行動の配置を実行しました。通常手番を続けてください。" };
+}
 export function play(s: Match, m: Move, d: Definition[]) {
   const steps = m.chain?.length ? m.chain : [m, ...(m.next ? [m.next] : [])];
   const p = at(s, m.crownAction ? m.from : steps[0].from)!;
@@ -1415,7 +1534,7 @@ export function play(s: Match, m: Move, d: Definition[]) {
   let transportState: Match | undefined;
   const captures: Piece[] = [];
   for (const [stepIndex, step] of steps.entries()) {
-    const captured = m.crownAction
+    const captured = m.crownAction || m.commandAction
       ? null
       : step.capturePieceId
       ? before.board.find((piece) => piece?.id === step.capturePieceId) ?? null
@@ -1524,11 +1643,31 @@ export function play(s: Match, m: Move, d: Definition[]) {
   const interceptions = transportState && m.wagonRoute
     ? transportInterceptions(transportState, m.wagonRoute, p.id, d)
     : [];
+  const command = m.commandAction ? activeCommand(p, d) : undefined;
+  const directionDistance = m.commandAction || m.crownAction || m.facilityAction === "wagon" || m.chain?.length
+    ? 0
+    : steps.reduce((maximum, step) => {
+        if (step.transit || step.stationary) return maximum;
+        const distance = Math.max(Math.abs(step.to.row - step.from.row), Math.abs(step.to.col - step.from.col));
+        const ordinaryDirection = step.sourceRange !== undefined || ["rook", "bishop", "queen"].includes(p.role) || p.role === "pawn" && distance === 2;
+        return ordinaryDirection ? Math.max(maximum, distance) : maximum;
+      }, 0);
+  const commandOrder = command ? {
+    id: `cmd-${s.ply ?? 0}-${p.id}`,
+    commanderId: p.id,
+    owner: p.color,
+    command,
+    targetId: m.commandTargetId,
+    target: command.kind === "burn" ? m.to : undefined,
+    remaining: command.delay,
+  } : undefined;
   n = {
     ...n,
     turn: enemy,
     ply: (s.ply ?? 0) + 1,
     lastMovedPieceId: p.id,
+    lastMoveDirectionDistance: directionDistance,
+    commandOrders: commandOrder ? [...(s.commandOrders ?? []), commandOrder] : s.commandOrders,
     transportExposure: interceptions.length
       ? { passengerId: p.id, owner: p.color, options: interceptions }
       : undefined,
@@ -1648,7 +1787,7 @@ export function play(s: Match, m: Move, d: Definition[]) {
   for (let towerIndex = 0; towerIndex < n.board.length; towerIndex++) {
     const tower = n.board[towerIndex];
     if (!tower || tower.color !== p.color || tower.sealedUntil && (n.ply ?? 0) <= tower.sealedUntil) continue;
-    const facility = activeFacility(tower, d);
+    const facility = activeFacility(tower, d, n);
     if (facility?.kind !== "watchtower") continue;
     const towerPos = { row: Math.floor(towerIndex / 8), col: towerIndex % 8 };
     const vectors = facility.directions === "orthogonal" ? orth : directions.filter((vector) => vector.dx && vector.dy);
@@ -1820,11 +1959,12 @@ export function play(s: Match, m: Move, d: Definition[]) {
     return false;
   });
   if (victoryCrown) n = { ...n, winner: p.color, message: `${activeCrownType(victoryCrown, d) === "domination" ? "制圧" : activeCrownType(victoryCrown, d) === "guardian" ? "守護" : "繁栄"}の王冠による追加勝利です。` };
+  n = resolveCommandTurn(n, d);
   if (
     s.preset === "classic" && royalCaptures.some((cap) => cap.role === "custom")
   )
     return { ...n, winner: p.color, message: "王冠駒が取られました。" };
-  if (s.preset === "classic" && !n.winner && !n.pendingSummon && !n.pendingRebirth && !n.pendingContract) {
+  if (s.preset === "classic" && !n.winner && !n.pendingSummon && !n.pendingRebirth && !n.pendingContract && !n.pendingCommandPlans?.length) {
     const moves = allLegal(n, d);
     if (!moves.length) {
       const k = king(n, enemy),
@@ -1834,7 +1974,7 @@ export function play(s: Match, m: Move, d: Definition[]) {
         : { ...n, draw: true, message: "ステイルメイトです。" };
     }
   }
-  if (s.preset !== "classic" && !n.winner && !n.pendingSummon && !n.pendingContract && !allLegal(n, d).length)
+  if (s.preset !== "classic" && !n.winner && !n.pendingSummon && !n.pendingContract && !n.pendingCommandPlans?.length && !allLegal(n, d).length)
     n = { ...n, draw: true, message: "合法手がないため引き分けです。" };
   return n;
 }

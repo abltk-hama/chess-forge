@@ -8,6 +8,7 @@ import type {
   Range,
   Usage,
   Vec,
+  Command,
 } from "./types";
 export const RESERVED_SYMBOLS = ["KI", "QU", "RO", "BI", "KN", "PO"] as const;
 export const MAX_DEFINITIONS = 16;
@@ -53,6 +54,14 @@ export const COST = {
   wagon: 12,
   budget: 30,
 };
+export function commandCost(command: Command | undefined) {
+  if (!command) return 0;
+  const fast = command.delay === 1 ? 2 : 0;
+  if (command.kind === "burn") return 6 + (command.range === 3 ? 1 : 0) + fast;
+  if (command.kind === "plan") return 3 + (command.range === 2 ? 1 : 0) + (command.area === "large" ? 4 : 0) + fast;
+  if (command.kind === "exile") return 3 + (command.minDistance === 2 ? 2 : 0) + fast;
+  return 3 + (command.range === 3 ? 1 : 0) + fast;
+}
 const key = (v: Vec) => `${v.dx},${v.dy}`;
 export const unique = (v: Vec[]) => [
   ...new Map(v.filter((x) => x.dx || x.dy).map((x) => [key(x), x])).values(),
@@ -156,6 +165,7 @@ export function transformedDefinition(d: Definition): Definition {
     name: d.transformation.name,
     symbol: d.transformation.symbol,
     patterns: d.transformation.patterns,
+    command: d.transformation.command ?? d.command,
     growth: undefined,
     transformation: undefined,
   };
@@ -202,6 +212,7 @@ export function growthStages(growth: Growth): GrowthStage[] {
         condition: growth.condition,
         unlockCrown: growth.unlockCrown,
         crownType: growth.crownType,
+        command: growth.command,
         unlocks: growth.unlocks,
         localSwap: growth.localSwap,
         globalSwap: growth.globalSwap,
@@ -250,6 +261,7 @@ export function evolvedDefinition(d: Definition, requestedStage?: number): Defin
     ...d,
     facility: d.facility?.kind === "watchtower" && stage.watchRadius === 2 ? { ...d.facility, radius: 2 } : d.facility,
     isCrown: d.isCrown || !!stage.unlockCrown,
+    command: stage.command ?? d.command,
     growth: undefined,
     patterns: d.patterns.flatMap((pattern, index): Pattern[] => {
       const unlock = stage.unlocks[index];
@@ -483,6 +495,7 @@ export function cost(d: Definition, transformedContext = false) {
   const evolution = d.growth ?? d.transformation;
   n += directionPricing.total + (cannon ? COST.cannonBase : 0) + (evolution?.localSwap ? 3 : 0) + (evolution?.globalSwap ? 5 : 0);
   n += (d.dark ? COST.dark : 0) + (d.barrier ? COST.barrier : 0) + (d.deathbind ? COST.deathbind : 0) + (d.rebirth ? COST.rebirth + (d.rebirth.splitAllowed ? 5 : 0) : 0) + (d.devotion ? COST.devotion : 0) + (d.seal ? COST.seal : 0) + (d.eagleHunt && d.transformation ? COST.eagleHunt : 0) + (d.demonContract && d.transformation ? COST.demonContract : 0) + (d.dogHunt && d.transformation ? COST.dogHunt : 0);
+  n += commandCost(d.command);
   if (d.rebirth?.enhancedPattern !== undefined && d.rebirth.enhancement) {
     const at = d.rebirth.enhancedAt;
     const active = at === "transformation"
@@ -670,6 +683,7 @@ export function errors(d: Definition, all: Definition[] = [], evolvedContext = f
     e.push("キャノンと静止捕獲は併用できません。");
   if (!n.facility && !n.patterns.some((p) => p.vectors.length)) e.push("移動先が必要です。");
   if (n.facility && n.isCrown) e.push("施設にCrownは設定できません。");
+  if (n.facility && (n.command || n.transformation?.command || n.growth && growthStages(n.growth).some((stage) => stage.command))) e.push("施設に指揮は設定できません。");
   if (n.growth) {
     const stages = growthStages(n.growth);
     if (stages.length < 1 || stages.length > 2) e.push("成長段階は1～2段階です。");
@@ -689,6 +703,7 @@ export function errors(d: Definition, all: Definition[] = [], evolvedContext = f
         e.push("段階2の能力は段階1から累積させてください。");
       if (first.unlockCrown && first.crownType !== second.crownType)
         e.push("段階2の王冠種類は段階1から変更できません。");
+      if (first.command && !second.command) e.push("段階2の指揮は段階1から累積させてください。");
       for (const [key, unlock] of Object.entries(first.unlocks)) {
         const next = second.unlocks[Number(key)] ?? {};
         const rank = (range: Range | undefined) => range === "slide" ? 4 : range ?? 0;
