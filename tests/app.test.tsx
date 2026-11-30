@@ -233,6 +233,21 @@ describe("App", () => {
     expect(screen.getByText(/初回の2マス移動/)).toBeInTheDocument();
   });
 
+  it("only commits a previewed move after confirmation", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "対局設定" }));
+    fireEvent.click(screen.getByRole("button", { name: "対局開始" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "戦況プレビュー" }));
+    fireEvent.click(screen.getByRole("button", { name: "6,4" }));
+    fireEvent.click(screen.getByRole("button", { name: "4,4" }));
+    expect(screen.getByRole("button", { name: "6,4" })).toHaveTextContent("PO");
+    fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+    expect(screen.queryByRole("button", { name: "この手を指す" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "5,4" }));
+    fireEvent.click(screen.getByRole("button", { name: "この手を指す" }));
+    expect(screen.getByRole("button", { name: "5,4" })).toHaveTextContent("PO");
+  });
+
   it("saves and resumes the current match", () => {
     const first = render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "対局設定" }));
@@ -244,6 +259,24 @@ describe("App", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "対局を再開" }));
     expect(screen.getByText("黒の手番です。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "4,4" })).toHaveTextContent("PO");
+  });
+
+  it("keeps independent manual checkpoints after restoring an earlier position", () => {
+    const first = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "対局設定" }));
+    fireEvent.click(screen.getByRole("button", { name: "対局開始" }));
+    fireEvent.click(screen.getByRole("button", { name: "この局面を保存" }));
+    fireEvent.click(screen.getByRole("button", { name: "6,4" }));
+    fireEvent.click(screen.getByRole("button", { name: "4,4" }));
+    fireEvent.click(screen.getByRole("button", { name: "この局面を保存" }));
+    first.unmount();
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /保存局面（0手終了）/ }));
+    expect(screen.getByRole("button", { name: "6,4" })).toHaveTextContent("PO");
+    fireEvent.click(screen.getByRole("button", { name: "ホーム" }));
+    fireEvent.click(screen.getByRole("button", { name: /保存局面（1手終了）/ }));
     expect(screen.getByRole("button", { name: "4,4" })).toHaveTextContent("PO");
   });
 

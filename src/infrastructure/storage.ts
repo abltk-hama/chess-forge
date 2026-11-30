@@ -8,6 +8,7 @@ import type { SaveData, SimulationResult, SuspendedMatchData } from "../domain/t
 
 const KEY = "custom-piece-chess:v1";
 const MATCH_KEY = "custom-piece-chess:match:v1";
+const POSITIONS_KEY = "custom-piece-chess:positions:v1";
 const SIMULATION_KEY = "custom-piece-chess:simulations:v1";
 
 export const save = (data: SaveData) =>
@@ -88,7 +89,10 @@ export const saveMatch = (data: SuspendedMatchData) =>
 
 export function loadMatch(): SuspendedMatchData | null {
   const raw = localStorage.getItem(MATCH_KEY);
-  if (!raw) return null;
+  return raw ? parseMatch(raw) : null;
+}
+
+function parseMatch(raw: string): SuspendedMatchData {
   const value: unknown = JSON.parse(raw);
   if (
     !value ||
@@ -135,6 +139,24 @@ export function loadMatch(): SuspendedMatchData | null {
 }
 
 export const clearMatch = () => localStorage.removeItem(MATCH_KEY);
+
+export interface SavedPositions {
+  manual: { id: string; data: SuspendedMatchData }[];
+  automatic: SuspendedMatchData | null;
+}
+
+export function loadPositions(): SavedPositions {
+  const raw = localStorage.getItem(POSITIONS_KEY);
+  if (!raw) return { manual: [], automatic: null };
+  const saved = JSON.parse(raw) as SavedPositions;
+  return {
+    manual: saved.manual.map(({ id, data }) => ({ id, data: parseMatch(JSON.stringify(data)) })),
+    automatic: saved.automatic ? parseMatch(JSON.stringify(saved.automatic)) : null,
+  };
+}
+
+export const savePositions = (positions: SavedPositions) =>
+  localStorage.setItem(POSITIONS_KEY, JSON.stringify(positions));
 export const loadSimulationResults = (): SimulationResult[] => {
   const raw = localStorage.getItem(SIMULATION_KEY);
   if (!raw) return [];

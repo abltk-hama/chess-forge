@@ -354,7 +354,14 @@ export interface SuspendedMatchData {
   definitions: Definition[];
   mode: GameMode;
   difficulty: AIDifficulty;
+  blackDifficulty?: AIDifficulty;
+  recentPositions?: PositionHistoryEntry[];
   savedAt: string;
+}
+export interface PositionHistoryEntry {
+  before: Match;
+  capturedCount: number;
+  capturedValue: number;
 }
 export interface PieceSimulationStat {
   key: string;

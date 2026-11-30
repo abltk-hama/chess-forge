@@ -1527,7 +1527,7 @@ export function placeCommandPlan(s: Match, to: Pos): Match {
   const remaining = s.pendingCommandPlans!.slice(1);
   return { ...s, board, pendingCommandPlans: remaining.length ? remaining : undefined, message: "計画行動の配置を実行しました。通常手番を続けてください。" };
 }
-export function play(s: Match, m: Move, d: Definition[]) {
+export function play(s: Match, m: Move, d: Definition[], onCaptures?: (pieces: Piece[]) => void) {
   const steps = m.chain?.length ? m.chain : [m, ...(m.next ? [m.next] : [])];
   const p = at(s, m.crownAction ? m.from : steps[0].from)!;
   let before = s;
@@ -1544,6 +1544,7 @@ export function play(s: Match, m: Move, d: Definition[]) {
     // 迎撃射線は荷降ろし直後に一度だけ確定する。追加移動後の盤面では再計算しない。
     if (stepIndex === 0 && m.facilityAction === "wagon") transportState = before;
   }
+  onCaptures?.(captures);
   const lastStep = steps[steps.length - 1],
     enemy = other(p.color),
     royalCaptures = captures.filter((cap) => isRoyal(cap, d));

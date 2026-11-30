@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import {
   cost,
@@ -32,6 +32,8 @@ import {
   placeCommandPlan,
 } from "./domain/game";
 import { chooseSummonPlacement } from "./domain/ai";
+import { exchangeValue, recoveryPosition } from "./domain/positionHistory";
+import type { MovePreview } from "./domain/movePreview";
 import {
   boardDraftErrors,
   boardDraftFromSetup,
@@ -64,6 +66,8 @@ import {
   type FormationMode,
   type GrowthUnlock,
   type Match,
+  type Move,
+  type PositionHistoryEntry,
   type Pos,
   type Preset,
   type Range,
@@ -83,6 +87,9 @@ import {
   parse,
   save,
   saveMatch,
+  loadPositions,
+  savePositions,
+  type SavedPositions,
   loadSimulationResults,
   saveSimulationResult,
   deleteSimulationResult,
@@ -2566,6 +2573,9 @@ function MovementViewer({
 function Game({
   match,
   setMatch,
+  playMove,
+  onSavePosition,
+  onResetHistory,
   defs,
   mode,
   difficulty,
@@ -2574,6 +2584,9 @@ function Game({
 }: {
   match: Match;
   setMatch: (m: Match) => void;
+  playMove: (before: Match, move: Move) => Match;
+  onSavePosition: () => void;
+  onResetHistory: () => void;
   defs: Definition[];
   mode: GameMode;
   difficulty: AIDifficulty;
@@ -2595,6 +2608,42 @@ function Game({
   const [chainDepth, setChainDepth] = useState(0);
   const [thinking, setThinking] = useState(false);
   const [aiError, setAiError] = useState("");
+  const [previewEnabled, setPreviewEnabled] = useState(false);
+  const [candidate, setCandidate] = useState<{ match: Match; move: Move } | null>(null);
+  const [previewResult, setPreviewResult] = useState<{ candidate: typeof candidate; result: MovePreview } | null>(null);
+  const activeCandidate = previewEnabled && candidate?.match === match && !match.winner && !match.draw ? candidate : null;
+  const preview = previewResult?.candidate === activeCandidate ? previewResult?.result : undefined;
+  const proposeMove = (move: Move) => {
+    if (previewEnabled) setCandidate({ match, move });
+    else setMatch(playMove(match, move));
+  };
+  useEffect(() => {
+    if (!activeCandidate) return;
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./domain/movePreview.worker.ts", import.meta.url), { type: "module" });
+    } catch {
+      setPreviewResult({ candidate: activeCandidate, result: { label: "評価できませんでした", reasons: [] } });
+      return;
+    }
+    let active = true;
+    const finish = (result: MovePreview) => {
+      if (!active) return;
+      active = false;
+      window.clearTimeout(timeout);
+      worker.terminate();
+      setPreviewResult({ candidate: activeCandidate, result });
+    };
+    const timeout = window.setTimeout(() => finish({ label: "評価保留", reasons: ["時間内に反撃を確認できませんでした。"] }), 1200);
+    worker.onmessage = (event: MessageEvent<MovePreview>) => finish(event.data);
+    worker.onerror = () => finish({ label: "評価できませんでした", reasons: [] });
+    worker.postMessage({ match: activeCandidate.match, move: activeCandidate.move, defs });
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      worker.terminate();
+    };
+  }, [activeCandidate, defs]);
   const [paused, setPaused] = useState(false), [stepRequested, setStepRequested] = useState(false), [watchSpeed, setWatchSpeed] = useState<0 | 400 | 1000>(400);
   useEffect(() => {
     const aiTurn = (mode === "ai" && match.turn === "black") || mode === "ai-ai";
@@ -2639,9 +2688,10 @@ function Game({
         return;
       }
       const apply = () => {
+        if (!active) return;
         setMatch(
           event.data.move
-            ? play(match, event.data.move, defs)
+            ? playMove(match, event.data.move)
           : {
               ...match,
               draw: true,
@@ -2662,10 +2712,11 @@ function Game({
       active = false;
       worker.terminate();
     };
-  }, [match, defs, mode, difficulty, blackDifficulty, setMatch, paused, stepRequested, watchSpeed]);
+  }, [match, defs, mode, difficulty, blackDifficulty, setMatch, playMove, paused, stepRequested, watchSpeed]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || pending) return;
+      setCandidate(null);
       setSelected(null);
       setInspected(null);
     };
@@ -2725,6 +2776,7 @@ function Game({
     });
   }
   const click = (p: Pos) => {
+    setCandidate(null);
     const piece = match.board[idx(p)];
     if (match.pendingCommandPlans?.[0] && match.pendingCommandPlans[0].owner === match.turn) {
       if (match.pendingCommandPlans[0].candidates.some((candidate) => candidate.row === p.row && candidate.col === p.col)) setMatch(placeCommandPlan(match, p));
@@ -2761,7 +2813,7 @@ function Game({
         (move) => move.next?.to.row === p.row && move.next.to.col === p.col,
       );
       if (action) {
-        setMatch(play(match, action, defs));
+        proposeMove(action);
         setPending(null);
         setSelected(null);
         setInspected(null);
@@ -2782,7 +2834,7 @@ function Game({
         // 通常手と同じ着地点でも、専用表示されたマスのクリックは迎撃として処理する。
         const interception = candidates.find((move) => move.facilityAction === "intercept");
         if (interception) {
-          setMatch(play(match, interception, defs));
+          proposeMove(interception);
           setSelected(null);
           setInspected(null);
           return;
@@ -2803,9 +2855,8 @@ function Game({
           setPassChoice([passCapture, passMove]);
           return;
         }
-        setMatch(play(match, candidates[0], defs));
-        setSelected(null);
-        setInspected(null);
+        proposeMove(candidates[0]);
+        if (!previewEnabled) { setSelected(null); setInspected(null); }
         return;
       }
     }
@@ -2817,6 +2868,24 @@ function Game({
       <div className="game-head">
         <div>
           <h2>対局</h2>
+          <button onClick={onSavePosition}>この局面を保存</button>
+          {mode !== "ai-ai" && <label><input type="checkbox" checked={previewEnabled}
+            onChange={(event) => { setPreviewEnabled(event.target.checked); setCandidate(null); }} /> 戦況プレビュー</label>}
+          {activeCandidate && (
+            <div className="pass-choice">
+              <div role="status">
+                <strong>{preview?.label ?? "相手の次の一手を確認中…"}</strong>
+                {preview?.reasons.map((reason, index) => <p key={index}>{reason}</p>)}
+              </div>
+              <button disabled={!preview} onClick={() => {
+                setCandidate(null);
+                setSelected(null);
+                setInspected(null);
+                setMatch(playMove(match, activeCandidate.move));
+              }}>この手を指す</button>
+              <button onClick={() => setCandidate(null)}>キャンセル</button>
+            </div>
+          )}
           <p>{aiError || (thinking ? "AI思考中…" : match.message)}</p>
           {pending && (
             <p>{pending.some((move) => move.transit) ? "飛翔の着地点を選んでください。中継地点の駒は捕獲しません。" : "2回目の移動先を選ぶか、「ここで手番終了」を選択してください。"}</p>
@@ -2826,14 +2895,14 @@ function Game({
           {match.pendingSummon && <p>派生駒の配置先を選んでください（残り{match.pendingSummon.remaining}体）。</p>}
           {match.pendingRebirth && match.pendingRebirth.owner === match.turn && <p>再生する駒の配置先を選んでください。</p>}
           {match.pendingCommandPlans?.[0] && match.pendingCommandPlans[0].owner === match.turn && <p>計画行動の配置先を選んでください。配置後に通常手番を続けます。</p>}
-          {passChoice && <div className="pass-choice"><span>通過した敵駒を捕獲しますか？</span> <button onClick={() => { setMatch(play(match, passChoice.find((move) => move.passCaptureAt)!, defs)); setPassChoice(null); setSelected(null); setInspected(null); }}>捕獲する</button> <button onClick={() => { setMatch(play(match, passChoice.find((move) => !move.passCaptureAt)!, defs)); setPassChoice(null); setSelected(null); setInspected(null); }}>移動のみ</button> <button onClick={() => setPassChoice(null)}>キャンセル</button></div>}
-          {crownChoice && <div className="pass-choice"><span>王冠能力の対象を選んでください。</span>{crownChoice.map((move) => { const target = match.board.find((piece) => piece?.id === move.crownTargetIds?.[0]); return <button key={move.crownTargetIds?.[0]} onClick={() => { setMatch(play(match, move, defs)); setCrownChoice(null); setSelected(null); setInspected(null); }}>{target ? pieceText(target, defs) : "対象"}</button>; })}<button onClick={() => setCrownChoice(null)}>キャンセル</button></div>}
+          {passChoice && <div className="pass-choice"><span>通過した敵駒を捕獲しますか？</span> <button onClick={() => { proposeMove(passChoice.find((move) => move.passCaptureAt)!); setPassChoice(null); setSelected(null); setInspected(null); }}>捕獲する</button> <button onClick={() => { proposeMove(passChoice.find((move) => !move.passCaptureAt)!); setPassChoice(null); setSelected(null); setInspected(null); }}>移動のみ</button> <button onClick={() => setPassChoice(null)}>キャンセル</button></div>}
+          {crownChoice && <div className="pass-choice"><span>王冠能力の対象を選んでください。</span>{crownChoice.map((move) => { const target = match.board.find((piece) => piece?.id === move.crownTargetIds?.[0]); return <button key={move.crownTargetIds?.[0]} onClick={() => { proposeMove(move); setCrownChoice(null); setSelected(null); setInspected(null); }}>{target ? pieceText(target, defs) : "対象"}</button>; })}<button onClick={() => setCrownChoice(null)}>キャンセル</button></div>}
         </div>
         <div className="range-controls">
           {mode === "ai-ai" && <>
             <button onClick={() => setPaused(!paused)}>{paused ? "再開" : "一時停止"}</button>
             <button disabled={!paused || thinking} onClick={() => setStepRequested(true)}>1手進める</button>
-            <button onClick={() => { setPaused(true); setStepRequested(false); setMatch(structuredClone(initialMatch.current)); }}>最初から</button>
+            <button onClick={() => { setPaused(true); setStepRequested(false); onResetHistory(); setMatch(structuredClone(initialMatch.current)); }}>最初から</button>
             <label>速度<select aria-label="観戦速度" value={watchSpeed} onChange={(event) => setWatchSpeed(Number(event.target.value) as 0 | 400 | 1000)}><option value="1000">低速</option><option value="400">標準</option><option value="0">高速</option></select></label>
           </>}
           <label>
@@ -3030,7 +3099,7 @@ function Game({
             <button
               onClick={() => {
                 const stop = pending.find((move) => !move.next)!;
-                setMatch(play(match, stop, defs));
+                proposeMove(stop);
                 setPending(null);
                 setSelected(null);
               }}
@@ -3039,7 +3108,7 @@ function Game({
             </button>
           )}
           {chainChoices && chainChoices.some((move) => (move.chain?.length ?? 0) === chainDepth) && (
-            <button onClick={() => { const move = chainChoices.find((item) => (item.chain?.length ?? 0) === chainDepth)!; setMatch(play(match, move, defs)); setChainChoices(null); setChainDepth(0); setSelected(null); setInspected(null); }}>ここで手番終了</button>
+            <button onClick={() => { const move = chainChoices.find((item) => (item.chain?.length ?? 0) === chainDepth)!; proposeMove(move); setChainChoices(null); setChainDepth(0); setSelected(null); setInspected(null); }}>ここで手番終了</button>
           )}
           <details className="game-panel-section" open>
             <summary>
@@ -3159,19 +3228,73 @@ export default function App() {
     [autoPrompted, setAutoPrompted] = useState(false),
     [showAutoPrompt, setShowAutoPrompt] = useState(false);
   const data: SaveData = { version: 1, definitions: defs, setup, preset };
+  const recentPositions = useRef<PositionHistoryEntry[]>([]);
+  const [positions, setPositions] = useState<SavedPositions | null>(() => {
+    try {
+      return loadPositions();
+    } catch {
+      return null;
+    }
+  });
+  const updatePositions = useCallback((update: (current: SavedPositions) => SavedPositions, message: string) => {
+    try {
+      const next = update(loadPositions());
+      savePositions(next);
+      setPositions(next);
+      setNotice(message);
+    } catch {
+      setNotice("局面を保存・更新できませんでした。保存データやブラウザの空き容量を確認してください。");
+    }
+  }, []);
+  const snapshot = useCallback((position: Match): SuspendedMatchData => ({
+    version: 1,
+    match: position,
+    definitions: matchDefs,
+    mode,
+    difficulty,
+    blackDifficulty,
+    savedAt: new Date().toISOString(),
+  }), [matchDefs, mode, difficulty, blackDifficulty]);
+  const playMove = useCallback((before: Match, move: Move) => {
+    let capturedCount = 0;
+    let capturedValue = 0;
+    const after = play(before, move, matchDefs, (pieces) => {
+      for (const piece of pieces) {
+        if (piece.color === before.turn) continue;
+        capturedCount++;
+        capturedValue += exchangeValue(piece, matchDefs);
+      }
+    });
+    const next = [...recentPositions.current, { before, capturedCount, capturedValue }].slice(-5);
+    recentPositions.current = next;
+    if (mode === "ai" && before.turn === "black") {
+      const position = recoveryPosition(next, after);
+      if (position) {
+        updatePositions((current) => ({ ...current, automatic: snapshot(position) }), "試し直せる局面を自動保存しました。");
+      }
+    }
+    return after;
+  }, [matchDefs, mode, snapshot, updatePositions]);
+  const resumePosition = (saved: SuspendedMatchData) => {
+    recentPositions.current = saved.recentPositions ?? [];
+    setMatch(saved.match);
+    setMatchDefs(saved.definitions);
+    setMode(saved.mode);
+    setDifficulty(saved.difficulty);
+    setBlackDifficulty(saved.blackDifficulty ?? "normal");
+    setNotice("");
+    setPage("game");
+  };
   useEffect(() => {
     if (!match || page !== "game") return;
-    const saved: SuspendedMatchData = {
-      version: 1,
-      match,
-      definitions: matchDefs,
-      mode,
-      difficulty,
-      savedAt: new Date().toISOString(),
-    };
-    saveMatch(saved);
-    setSuspended(saved);
-  }, [difficulty, match, matchDefs, mode, page]);
+    const saved = { ...snapshot(match), recentPositions: recentPositions.current };
+    try {
+      saveMatch(saved);
+      setSuspended(saved);
+    } catch {
+      setNotice("対局の中断データを保存できませんでした。");
+    }
+  }, [match, page, snapshot]);
   const importFile = async (f: File) => {
     try {
       const d = parse(await f.text());
@@ -3257,13 +3380,7 @@ export default function App() {
           <div className="row">
             {suspended && (
               <button
-                onClick={() => {
-                  setMatch(suspended.match);
-                  setMatchDefs(suspended.definitions);
-                  setMode(suspended.mode);
-                  setDifficulty(suspended.difficulty);
-                  setPage("game");
-                }}
+                onClick={() => resumePosition(suspended)}
               >
                 対局を再開
               </button>
@@ -3312,6 +3429,28 @@ export default function App() {
               />
             </label>
           </div>
+          {!positions && <p>保存局面を読み込めませんでした。</p>}
+          {positions && (positions.automatic || positions.manual.length > 0) && (
+            <div>
+              <h3>保存した局面</h3>
+              {positions.automatic && (
+                <button onClick={() => resumePosition(positions.automatic!)}>
+                  自動保存から試し直す（{positions.automatic.match.history.length}手終了）
+                </button>
+              )}
+              {positions.manual.map(({ id, data: saved }) => (
+                <div className="row" key={id}>
+                  <button onClick={() => resumePosition(saved)}>
+                    {new Date(saved.savedAt).toLocaleString("ja-JP")} の保存局面（{saved.match.history.length}手終了）
+                  </button>
+                  <button onClick={() => updatePositions((current) => ({
+                    ...current,
+                    manual: current.manual.filter((entry) => entry.id !== id),
+                  }), "保存局面を削除しました。")}>削除</button>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
       )}
       {page === "editor" && (
@@ -3354,20 +3493,11 @@ export default function App() {
           setDifficulty={setDifficulty}
           setBlackDifficulty={setBlackDifficulty}
           start={(editedMatch) => {
+            recentPositions.current = [];
             const snapshot = structuredClone(defs);
             const nextMatch = editedMatch ?? createMatch(snapshot, setup, preset);
             setMatchDefs(snapshot);
             setMatch(nextMatch);
-            const saved: SuspendedMatchData = {
-              version: 1,
-              match: nextMatch,
-              definitions: snapshot,
-              mode,
-              difficulty,
-              savedAt: new Date().toISOString(),
-            };
-            saveMatch(saved);
-            setSuspended(saved);
             setPage("game");
           }}
         />
@@ -3376,6 +3506,12 @@ export default function App() {
         <Game
           match={match}
           setMatch={setMatch}
+          playMove={playMove}
+          onResetHistory={() => { recentPositions.current = []; }}
+          onSavePosition={() => updatePositions((current) => ({
+            ...current,
+            manual: [{ id: crypto.randomUUID(), data: snapshot(match) }, ...current.manual],
+          }), "局面を保存しました。")}
           defs={matchDefs}
           mode={mode}
           difficulty={difficulty}

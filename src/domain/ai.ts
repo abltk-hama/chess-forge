@@ -38,7 +38,7 @@ const standardValue: Record<
   piglet: 175,
 };
 
-function activeDefinition(piece: Piece, definition: Definition) {
+export function activeDefinition(piece: Piece, definition: Definition) {
   if (piece.summoned && definition.summoning) return summonedDefinition(definition);
   if (piece.evolved && definition.transformation) return transformedDefinition(definition);
   const stage = piece.growthStage ?? (piece.evolved ? 1 : 0);
